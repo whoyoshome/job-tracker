@@ -8,7 +8,9 @@ import {
   IsInt,
   IsNotEmpty,
   IsString,
+  Matches,
   Max,
+  MaxLength,
   Min,
   validateSync,
 } from 'class-validator';
@@ -58,9 +60,13 @@ export class EnvironmentVariables {
   @Max(65535)
   DB_PORT = 1433;
 
+  /** Same rule as docker/mssql/create-database.sql, which creates it. */
   @Expose()
   @IsString()
-  @IsNotEmpty()
+  @MaxLength(128)
+  @Matches(/^[A-Za-z0-9_]+$/, {
+    message: 'DB_NAME must contain only letters, digits and underscores',
+  })
   DB_NAME!: string;
 
   @Expose()

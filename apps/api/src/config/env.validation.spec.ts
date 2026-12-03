@@ -55,6 +55,15 @@ describe('validateEnv', () => {
     );
   });
 
+  it.each(['job-tracker', 'job tracker', 'x]; DROP DATABASE master;--'])(
+    'rejects the database name %p',
+    (name) => {
+      expect(() => validateEnv({ ...database, DB_NAME: name })).toThrow(
+        /DB_NAME must contain only letters, digits and underscores/,
+      );
+    },
+  );
+
   it('rejects boolean values other than "true" and "false"', () => {
     expect(() => validateEnv({ ...database, DB_ENCRYPT: 'yes' })).toThrow(
       /DB_ENCRYPT/,
