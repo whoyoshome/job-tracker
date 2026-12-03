@@ -4,41 +4,27 @@ Design decisions for the database layer, and the SQL Server behaviors that
 differ from PostgreSQL. PostgreSQL is the reference point because it is the
 database the project owner already knows well; the comparisons show what
 changes when moving to SQL Server. Read this before changing the schema, the
-connection settings or the Docker setup.
+connection settings or the Docker setup. Commands to run the project are in
+the [README](../README.md).
 
-Some statements describe code that later PRs will add (the Sequelize models
-and the application endpoints); they are marked as planned. The PRs are
-described in the [roadmap](ROADMAP.md).
+The work is split into steps, each delivered as one pull request and numbered
+"PR 1", "PR 2", ... in the [roadmap](ROADMAP.md). Statements about code that
+later PRs will add (the Sequelize models, the REST endpoints) are marked as
+planned.
 
-## Local-only configuration
+## Local-only setup and what production needs
 
-The setup in this repository is for local development only:
+Everything in this repository targets local development. Before any
+production use, each item below must change. Only the first is enforced by
+the code today.
 
-- the `sa` login is used by the API, the migrations, `db-init` and the
-  healthcheck;
-- the container's self-signed certificate is trusted
-  (`DB_TRUST_SERVER_CERTIFICATE=true`);
-- SQL Server runs as the Developer edition
-  (`mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04`), which may not be
-  used in production;
-- credentials live in a `.env` file.
-
-A production setup needs:
-
-- **Least-privilege logins, separate for the application and for
-  migrations.** The application login only reads and writes data (for example
-  `db_datareader` + `db_datawriter`). The migration login also changes the
-  schema, and must read and write the `SequelizeMeta` table and run data
-  migrations (for example `db_ddladmin` + `db_datareader` + `db_datawriter`).
-- **Certificate validation:** `DB_TRUST_SERVER_CERTIFICATE=false`, with a
-  certificate signed by a trusted CA.
-- **A licensed edition or a managed service.**
-- **Credentials from a secret manager,** not a file.
-
-The API enforces one of these rules itself: it refuses to start when
-`DB_TRUST_SERVER_CERTIFICATE=true` and `NODE_ENV` is neither `development` nor
-`test`. Nothing else in the list is implemented yet; see
-[Known limitations](#known-limitations-and-future-work).
+| Item | Local development | Production | Enforced? |
+| --- | --- | --- | --- |
+| Certificate | The container's self-signed certificate is trusted (`DB_TRUST_SERVER_CERTIFICATE=true`) | Validated against a trusted CA (`false`) | **Yes**, partly: the API refuses to start with `true` unless `NODE_ENV` is `development` or `test`. The Docker image sets `NODE_ENV=production` (Compose overrides it with `development`), but the config itself defaults to `development`, so a runner that sets no `NODE_ENV` skips the check |
+| Logins | `sa` everywhere: API, migrations, `db-init`, healthcheck | Separate least-privilege logins. Application: read and write data (for example `db_datareader` + `db_datawriter`). Migrations: also change the schema, and read and write `SequelizeMeta`, Umzug's table of applied migrations (for example `db_ddladmin` + `db_datareader` + `db_datawriter`). The migration CLI reads the same `DB_USER`/`DB_PASSWORD` as the API, so its credentials would be supplied by overriding those variables for that process | No |
+| Edition | Developer (`mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04`), not licensed for production | A licensed edition, the free Express edition (10 GB per database, enough for this data) or a managed service | No |
+| Credentials | `.env` file | A secret manager | No |
+| Other guards | — | Reject `DB_ENCRYPT=false` and `DB_USER=sa` | No |
 
 ## Connection: Sequelize and Tedious
 
@@ -54,23 +40,29 @@ The API enforces one of these rules itself: it refuses to start when
 - **Plain Nest provider, no `@nestjs/sequelize`.** A Nest provider creates the
   `Sequelize` instance and the `Sequelize` class itself is the injection
   token ([database.module.ts](../apps/api/src/database/database.module.ts)).
-  This keeps the integration visible and avoids two extra dependencies:
-  `@nestjs/sequelize` requires `sequelize-typescript`, and with
-  `autoLoadModels` it calls `authenticate()` at startup and, unless
-  `synchronize: false` is set, `sync()`.
+  The goal is to learn Sequelize and how it fits into Nest's dependency
+  injection without an extra layer. `@nestjs/sequelize` would also add
+  `sequelize-typescript` as a required dependency.
 - **Lazy connection.** Creating the `Sequelize` instance does not connect; the
   pool opens a connection on the first query. As a result the API starts even
   when SQL Server is down, and `GET /health` can report it with a 503.
-- **Pool and timeouts.** The pool holds at most 5 connections and gives up
-  acquiring one after 10 seconds, rather than queueing requests indefinitely
-  while the database is unreachable. Tedious's `connectTimeout` (5 s) and
-  `requestTimeout` (8 s) are below that limit (both default to 15 s), so a
-  connection attempt or a query against an unresponsive server fails and
-  frees its slot. This matters for `/health`: its 2-second timeout stops
-  waiting, but cannot cancel the query it started.
-- **`/health` is a readiness check.** It answers "can the API serve requests
-  right now?". An orchestrator should stop routing traffic on a 503, not
-  restart the API, which would not fix an unreachable database.
+- **Pool and timeouts.** The values are in
+  [sequelize-options.ts](../apps/api/src/database/sequelize-options.ts). The
+  rule: Tedious's `connectTimeout` and `requestTimeout` stay below the pool's
+  `acquire` timeout (Tedious defaults both to 15 s, longer than `acquire`). So
+  no connection attempt or query holds a pool slot longer than a request is
+  willing to wait for one, and a request that cannot get a slot fails after
+  `acquire` instead of waiting indefinitely.
+- **`/health` and the pool.** `/health` stops waiting after 2 seconds, but
+  cannot cancel the query it started, which keeps its slot until it finishes
+  or reaches `requestTimeout`. When the server is unresponsive (not refusing
+  connections, which fails at once), a burst of probes can hold every slot for
+  up to `requestTimeout`; requests arriving then fail after `acquire`. With
+  one occasional client this is acceptable.
+- **What `/health` guarantees.** A 200 means the API is running and SQL Server
+  answered `SELECT 1`. It does not check the schema: it returns 200 before the
+  migrations have run. It is a readiness signal, not a liveness signal: a 503
+  means "do not send traffic", not "restart the API".
 
 ## Database creation
 
@@ -79,8 +71,8 @@ The official image only creates the system databases (`master`, `model`,
 variable, and no `/docker-entrypoint-initdb.d` directory. The `db-init`
 service runs [create-database.sql](../docker/mssql/create-database.sql) with
 `sqlcmd` from the same image, after the healthcheck passes. The database name
-comes from `DB_NAME` (default `job_tracker`), passed as a sqlcmd scripting
-variable:
+comes from `DB_NAME`, which Compose defaults to `job_tracker`, passed as a
+sqlcmd scripting variable. Excerpt (the full script validates the name first):
 
 ```sql
 IF DB_ID(N'$(DB_NAME)') IS NULL
@@ -95,8 +87,9 @@ END
   underscores. The API applies the same rule to `DB_NAME`.
 - **Explicit collation,** so the database does not depend on the server
   default (which `MSSQL_COLLATION` or a managed service's settings can
-  change). The script does not alter an existing database: one created earlier
-  keeps its collation.
+  change). See [Collation](#collation-case-accents-and-trailing-spaces). The
+  script does not alter an existing database: one created earlier keeps its
+  collation.
 - Data files go to `/var/opt/mssql/data`, inside the `mssql_data` volume.
 
 ## Healthcheck
@@ -111,13 +104,10 @@ no equivalent tool, so the healthcheck logs in and runs a query:
 - `mssql-tools18` is the client shipped in recent SQL Server 2022 images. It
   encrypts by default; `-C` trusts the self-signed certificate.
 - `-b` makes `sqlcmd` exit with a non-zero code when the statement fails.
-- The password comes from the `SQLCMDPASSWORD` environment variable rather
-  than `-P`, so it does not appear in the command line of the process. It is
+- `docker-compose.yml` sets `SQLCMDPASSWORD` from `MSSQL_SA_PASSWORD`, so the
+  password does not appear in the command line of the process (`-P`). It is
   still visible to anyone who can run `docker inspect`, like
   `MSSQL_SA_PASSWORD` itself.
-- `MSSQL_SA_PASSWORD` is only applied when the instance is first created in
-  the `mssql_data` volume. Changing it afterwards leaves the old password in
-  place, and the healthcheck fails.
 
 ## Migrations
 
@@ -128,15 +118,20 @@ no equivalent tool, so the healthcheck logs in and runs a query:
   `SequelizeStorage` calls `sync()` on its internal model to create the
   `SequelizeMeta` table the first time migrations run. That table only stores
   the names of applied migrations; it is not part of the application schema.
-- **Runner: Umzug 3,** the library sequelize-cli is built on. Migrations are
-  TypeScript files compiled with the application; they run from `dist/`, so
-  the runtime image needs neither `ts-node` nor sequelize-cli. Applied
-  migrations are recorded by file name in `SequelizeMeta`, the same format
-  sequelize-cli uses.
+- **Runner: Umzug 3.** Umzug is the library sequelize-cli is built on
+  (sequelize-cli 6 bundles Umzug 2). Migrations are TypeScript files compiled
+  with the application; they run from `dist/`, so the runtime image needs
+  neither `ts-node` nor sequelize-cli. Applied migrations are recorded by the
+  compiled file name (for example `20261203000000-create-applications.js`) in
+  `SequelizeMeta`, the same format sequelize-cli uses.
 - **Same configuration as the API.** The CLI
   ([migrate.ts](../apps/api/src/database/migrate.ts)) boots a Nest application
   context with only the configuration and database modules, so migrations use
-  the same validated configuration and connection settings as the API.
+  the same validated configuration and connection settings as the API. That
+  includes the `requestTimeout`: a single migration statement that runs longer
+  (a data migration, an index on a large table, a wait for a lock) is
+  cancelled and rolled back. Today's migration takes milliseconds; see
+  [Known limitations](#known-limitations).
 - **Transactional DDL.** Like PostgreSQL (and unlike MySQL), SQL Server can
   roll back `CREATE TABLE`, `ALTER TABLE` and `CREATE INDEX` inside a
   transaction. By convention, each `up` with more than one statement wraps
@@ -147,12 +142,13 @@ no equivalent tool, so the healthcheck logs in and runs a query:
   `SequelizeMeta` after the migration's transaction has committed. If the
   process dies in between, the schema change is applied but not recorded, and
   the next run fails with "object already exists". Recovery is manual: insert
-  the migration's file name into `SequelizeMeta`, or revert the change by hand.
-- **T-SQL rather than `queryInterface.createTable()`** in the first migration,
-  to control the exact types and to name every constraint (see below).
-
-How to add a migration is described in the
-[README](../README.md#adding-a-migration).
+  the compiled file name (ending in `.js`) into `SequelizeMeta`, or revert the
+  change by hand. A possible convention, not adopted yet, is to guard DDL with
+  `IF OBJECT_ID(...) IS NULL` so that re-running a migration is harmless.
+- **T-SQL rather than `queryInterface.createTable()`,** to control the exact
+  types and to name every constraint (see below). New migrations follow the
+  same convention; the steps are in the
+  [README](../README.md#adding-a-migration).
 
 ## The `applications` table
 
@@ -213,30 +209,52 @@ SQL Server has no `ENUM` type and no `CREATE TYPE ... AS ENUM` like
 PostgreSQL. The options are a `CHECK` constraint or a lookup table with a
 foreign key. With fixed, code-defined lists, `CHECK` constraints are simpler;
 a lookup table becomes worthwhile when values need extra attributes or must be
-editable without a migration. The planned Kanban board (column order, labels)
-may be that trigger for `status`.
+editable without a migration. The Kanban board planned in PR 6 (column order,
+labels) may be that trigger for `status`.
 
 Values are stored in lowercase (`linkedin`, `getonboard`); the frontend will
 map them to display labels (planned).
 
-### Collation and case sensitivity
+### Collation: case, accents and trailing spaces
 
 The database collation, `SQL_Latin1_General_CP1_CI_AS`, is case-insensitive
-(`CI`) and accent-sensitive (`AS`). In PostgreSQL comparisons are
-case-sensitive by default. With a case-insensitive collation,
-`CHECK (source IN ('linkedin', ...))` would also accept `'LinkedIn'` and store
-it as written, so the constraints compare with an explicit binary collation:
+(`CI`) and accent-sensitive (`AS`). PostgreSQL compares case-sensitively by
+default. Three consequences for the constraints and the data:
+
+**Case.** With a case-insensitive collation, `CHECK (source IN ('linkedin',
+...))` would also accept `'LinkedIn'` and store it as written, so the
+constraints compare with an explicit binary collation. The same applies to the
+currency pattern: under a case-insensitive collation `LIKE '[A-Z][A-Z][A-Z]'`
+would accept `usd`. That constraint checks the format only; it does not check
+that the code is in the ISO 4217 list.
+
+**Trailing spaces.** SQL Server ignores trailing spaces when comparing with
+`=` or `IN`, under every collation including binary ones (ANSI padding
+semantics), so `'linkedin '` would pass the `IN` list. The `source` and
+`status` constraints therefore also require
+`DATALENGTH(x) = DATALENGTH(RTRIM(x))`, which fails when the value ends in
+spaces. `DATALENGTH` counts bytes and is not affected by padding rules.
+`salary_currency` needs no such rule: the `LIKE` pattern requires three
+letters, and a space is not a letter.
 
 ```sql
-CHECK (source COLLATE Latin1_General_100_BIN2 IN (N'linkedin', N'getonboard', N'other'))
+CHECK (
+  source COLLATE Latin1_General_100_BIN2 IN (N'linkedin', N'getonboard', N'other')
+  AND DATALENGTH(source) = DATALENGTH(RTRIM(source))
+)
 ```
 
-The same applies to the currency pattern: under a case-insensitive collation
-`LIKE '[A-Z][A-Z][A-Z]'` would accept `usd`. The constraint checks the format
-only; it does not check that the code is in the ISO 4217 list.
-
-The column data keeps the database collation, so searches on text columns (for
-example by company) remain case-insensitive, which is what users expect.
+**Accents.** The column data keeps the database collation, so searches on
+text columns (for example by company) are case-insensitive, which is what
+users expect, but accent-sensitive: searching for `Telefonica` does not find
+`Telefónica`. `SQL_Latin1_General_CP1_CI_AS` was kept because it is SQL
+Server's long-standing default. It is a legacy `SQL_` collation, which also
+compares `VARCHAR` and `NVARCHAR` with different rules (irrelevant here, since
+every text column except `salary_currency` is `NVARCHAR`). The alternatives
+are a Windows collation such as `Latin1_General_100_CI_AI` (accent-insensitive)
+at database or column level, or accent-insensitive comparison only where
+searches need it. The choice is deferred to PR 3, which adds the search
+queries. Changing it later needs a migration that alters each affected column.
 
 ### Constraint names
 
@@ -282,14 +300,21 @@ comparison with `NULL` yields. That is why
 | `applied_at`, `follow_up_at` | `DATE` | They are calendar days, not instants. A `DATE` stores no time and no time zone |
 | `created_at`, `updated_at` | `DATETIMEOFFSET(3)` | Instants. Millisecond precision matches JavaScript `Date` |
 
-**Known issue with `DATE` in Sequelize 6 (to fix with the models).** The
-database value cannot shift, but reading it through Sequelize can. Tedious
-returns a `DATE` as a JavaScript `Date` at midnight UTC, and Sequelize 6's
-`DATEONLY` parser then formats it with `moment(value).format('YYYY-MM-DD')`
-in the **local time zone of the Node.js process**
-(`lib/dialects/mssql/data-types.js`). In any time zone west of UTC this gives
-the previous day. Measured against the local SQL Server container through the
-API's own Sequelize options:
+**Known issue with `DATE` in Sequelize 6 (to fix with the models).** Sequelize
+6 converts `DATEONLY` values with `moment(value).format('YYYY-MM-DD')`, which
+uses the **local time zone of the Node.js process**, in both directions:
+
+- **Reading:** Tedious returns a `DATE` as a JavaScript `Date` at midnight
+  UTC, and the `DATEONLY` parser (`lib/dialects/mssql/data-types.js`) formats
+  it in local time.
+- **Writing:** `DATEONLY`'s `_sanitize` and `_stringify`
+  (`lib/data-types.js`) do the same with the value being saved. A JavaScript
+  `Date` at midnight UTC, such as `new Date('2026-12-03')` or a DTO field
+  converted with `@Type(() => Date)`, is stored as the previous day.
+
+In any time zone west of UTC this gives the previous day. Measured on reads
+against the local SQL Server container through the API's own Sequelize
+options:
 
 | Process time zone | Stored | Read |
 | --- | --- | --- |
@@ -298,10 +323,12 @@ API's own Sequelize options:
 | `America/Bogota` | `2026-12-03` | `2026-12-02` |
 
 The API container is not affected because the Node.js Alpine image runs in
-UTC, but the API run on a developer machine is. No code reads `DATE` columns
-yet. The fix (a `DATEONLY` parser that formats in UTC, or a mandatory
-`TZ=UTC`) and a test running with `TZ=America/Santiago` come with the
-Sequelize models in PR 2.
+UTC, but the API run on a developer machine is. No code reads or writes `DATE`
+columns yet. The fix comes with the Sequelize models in PR 2 and must cover
+both directions: for example, keep these values as `'YYYY-MM-DD'` strings end
+to end (no `Date` objects in DTOs or models), or override both the parser and
+the stringifier. It comes with a test that writes and then reads a date under
+`TZ=America/Santiago`.
 
 Instants:
 
@@ -319,13 +346,12 @@ Instants:
   Sequelize's default mapping.
 - Tedious's `useUTC: true` (its default, set explicitly) interprets values of
   types without an offset as UTC.
-- SQL Server has no `ON UPDATE CURRENT_TIMESTAMP`, and PostgreSQL does not
-  either. The `DEFAULT` only applies on insert. Once the models exist
-  (planned), Sequelize will set `updated_at` when a row is updated through a
-  model method; the models must map Sequelize's `createdAt`/`updatedAt` to
-  these snake_case columns (`underscored: true` or explicit field names).
-  Updates made with raw queries or outside the application would need a
-  trigger.
+- Neither SQL Server nor PostgreSQL has MySQL's `ON UPDATE CURRENT_TIMESTAMP`.
+  The `DEFAULT` only applies on insert. Once the models exist (planned),
+  Sequelize will set `updated_at` when a row is updated through a model
+  method; the models must map Sequelize's `createdAt`/`updatedAt` to these
+  snake_case columns (`underscored: true` or explicit field names). Updates
+  made with raw queries or outside the application would need a trigger.
 
 ### Index
 
@@ -334,21 +360,24 @@ Instants:
 of rows) SQL Server would scan the table just as fast; the index is here as a
 learning exercise, to compare execution plans with and without it. It does
 not help an unfiltered list, and it has no tie-breaker for stable pagination.
-Indexes for real access paths are part of PR 3.
+PR 3 adds the indexes for real access paths and is expected to replace it.
 
-## Known limitations and future work
+## Known limitations
 
-Accepted for PR 1 and left for later PRs:
+Accepted for PR 1 and left for later PRs (production items are in the
+[table above](#local-only-setup-and-what-production-needs)):
 
-- **`DATE` read in the local time zone** (see
+- **`DATE` converted in the local time zone** (see
   [Dates and times](#dates-and-times)): fix and test with the models in PR 2.
-- **Everything runs as `sa` locally,** so permission problems of the future
-  least-privilege logins would only show up outside local development.
-- **No production-specific guards** beyond the certificate rule: `NODE_ENV`
-  defaults to `development`, and `DB_ENCRYPT=false` or `DB_USER=sa` are not
-  rejected in production.
+- **Migrations inherit the API's `requestTimeout`.** A migration with a
+  statement that runs longer will be cancelled; the CLI will need its own
+  timeout when such a migration appears.
+- **`/health` does not check the schema** (see
+  [What /health guarantees](#connection-sequelize-and-tedious)).
 - **Migrations are run by hand.** There is no automatic migration step, no
   lock against two runners at once, and `db:migrate:undo` is not blocked in
   production.
+- **Everything runs as `sa` locally,** so permission problems of the future
+  least-privilege logins would only show up outside local development.
 - **`mssql_data` is the only copy of the data.** `docker compose down -v`
   deletes it; there is no backup.
