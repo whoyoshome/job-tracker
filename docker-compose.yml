@@ -1,0 +1,63 @@
+name: job-tracker
+
+# Single source for the SQL Server image tag, shared by `mssql` and `db-init`
+# (db-init only needs the sqlcmd client that ships with the image).
+x-mssql-image: &mssql-image mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04
+
+services:
+  mssql:
+    image: *mssql-image
+    environment:
+      ACCEPT_EULA: ${ACCEPT_EULA:?Set ACCEPT_EULA=Y in .env to accept the SQL Server license}
+      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD in .env}
+      MSSQL_PID: Developer
+      # Lets sqlcmd in the healthcheck authenticate without -P, so the
+      # password does not appear in the process list.
+      SQLCMDPASSWORD: ${MSSQL_SA_PASSWORD}
+    ports:
+      # Bound to localhost only: the database is reachable from this machine
+      # (for local API runs and SQL clients) but not from the network.
+      - "127.0.0.1:${MSSQL_PORT:-1433}:1433"
+    volumes:
+      - mssql_data:/var/opt/mssql
+    healthcheck:
+      # Ready means "accepts a login and runs a query", not "process is up".
+      # -C trusts the container's self-signed certificate (local only);
+      # -b makes sqlcmd exit non-zero when the query fails.
+      test:
+        [
+          "CMD-SHELL",
+          "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -Q 'SELECT 1' -o /dev/null",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+  # One-shot job: creates the application database if it is missing, then
+  # exits. Services that need the database depend on its successful completion.
+  db-init:
+    image: *mssql-image
+    depends_on:
+      mssql:
+        condition: service_healthy
+    environment:
+      SQLCMDPASSWORD: ${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD in .env}
+    volumes:
+      - ./docker/mssql/create-database.sql:/scripts/create-database.sql:ro
+    entrypoint:
+      - /opt/mssql-tools18/bin/sqlcmd
+      - -S
+      - mssql
+      - -U
+      - sa
+      - -C
+      - -b
+      - -i
+      - /scripts/create-database.sql
+      - -v
+      - DB_NAME=${DB_NAME:-job_tracker}
+    restart: "no"
+
+volumes:
+  mssql_data:
