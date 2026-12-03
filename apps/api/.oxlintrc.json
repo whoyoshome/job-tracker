@@ -17,5 +17,13 @@
     "no-console": "error",
     "typescript/no-extraneous-class": ["warn", { "allowWithDecorator": true }],
     "typescript/no-unsafe-class-instance-assignment": "off"
-  }
+  },
+  "overrides": [
+    {
+      "files": ["**/*.spec.ts", "test/**/*.ts"],
+      "rules": {
+        "typescript/no-unsafe-type-assertion": "off"
+      }
+    }
+  ]
 }
