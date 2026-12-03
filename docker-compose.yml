@@ -59,5 +59,21 @@ services:
       - DB_NAME=${DB_NAME:-job_tracker}
     restart: "no"
 
+  api:
+    build:
+      context: ./apps/api
+    depends_on:
+      mssql:
+        condition: service_healthy
+      db-init:
+        condition: service_completed_successfully
+    environment:
+      # Local development settings; see docs/sql-server-notes.md for how a
+      # production configuration differs.
+      NODE_ENV: development
+      API_PORT: 3000
+    ports:
+      - "127.0.0.1:${API_PORT:-3000}:3000"
+
 volumes:
   mssql_data:
