@@ -38,13 +38,18 @@ export const up: Migration = async ({ context: queryInterface }) => {
         -- The binary collation makes the comparison case-sensitive: the
         -- database default (SQL_Latin1_General_CP1_CI_AS) would accept
         -- 'LinkedIn' or 'APPLIED'.
+        -- SQL Server ignores trailing spaces in = and IN comparisons under
+        -- every collation, so 'linkedin ' would also pass the IN list; the
+        -- DATALENGTH comparison rejects any value with trailing spaces.
         CONSTRAINT CK_applications_source CHECK (
           source COLLATE Latin1_General_100_BIN2
             IN (N'linkedin', N'getonboard', N'other')
+          AND DATALENGTH(source) = DATALENGTH(RTRIM(source))
         ),
         CONSTRAINT CK_applications_status CHECK (
           status COLLATE Latin1_General_100_BIN2
             IN (N'applied', N'screening', N'interview', N'offer', N'rejected', N'withdrawn')
+          AND DATALENGTH(status) = DATALENGTH(RTRIM(status))
         ),
 
         CONSTRAINT CK_applications_salary_expectation CHECK (
