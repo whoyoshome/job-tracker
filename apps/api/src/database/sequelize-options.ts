@@ -46,6 +46,12 @@ export function buildSequelizeOptions(settings: DatabaseSettings): Options {
         // Tedious's default, stated explicitly: DATETIME2/DATETIME values
         // without an offset are interpreted as UTC.
         useUTC: true,
+        // Tedious defaults both to 15 s, longer than the pool's 10 s acquire
+        // timeout. Keeping them shorter means a connection attempt or a query
+        // against an unresponsive server fails and frees its pool slot
+        // instead of outliving the request (or /health check) that started it.
+        connectTimeout: 5_000,
+        requestTimeout: 8_000,
       },
     },
   };

@@ -29,8 +29,27 @@ describe('buildSequelizeOptions', () => {
     const options = buildSequelizeOptions(settings);
 
     expect(options.dialectOptions).toEqual({
-      options: { encrypt: true, trustServerCertificate: false, useUTC: true },
+      options: {
+        encrypt: true,
+        trustServerCertificate: false,
+        useUTC: true,
+        connectTimeout: 5_000,
+        requestTimeout: 8_000,
+      },
     });
+  });
+
+  it('keeps Tedious timeouts below the pool acquire timeout', () => {
+    const options = buildSequelizeOptions(settings);
+    const acquire = options.pool?.acquire ?? 0;
+    const tedious = (
+      options.dialectOptions as {
+        options: { connectTimeout: number; requestTimeout: number };
+      }
+    ).options;
+
+    expect(tedious.connectTimeout).toBeLessThan(acquire);
+    expect(tedious.requestTimeout).toBeLessThan(acquire);
   });
 
   it('forwards trustServerCertificate=true for the local container', () => {
