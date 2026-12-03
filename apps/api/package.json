@@ -29,7 +29,9 @@
     "class-transformer": "0.5.1",
     "class-validator": "0.15.1",
     "reflect-metadata": "0.2.2",
-    "rxjs": "7.8.2"
+    "rxjs": "7.8.2",
+    "sequelize": "6.37.8",
+    "tedious": "20.4.3"
   },
   "devDependencies": {
     "@nestjs/cli": "11.0.24",

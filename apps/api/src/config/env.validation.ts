@@ -1,14 +1,34 @@
 // class-transformer's @Type reads design metadata; load the polyfill here so
 // this module also works outside a Nest application (for example in tests).
 import 'reflect-metadata';
-import { Expose, plainToInstance, Type } from 'class-transformer';
-import { IsEnum, IsInt, Max, Min, validateSync } from 'class-validator';
+import { Expose, plainToInstance, Transform, Type } from 'class-transformer';
+import {
+  IsBoolean,
+  IsEnum,
+  IsInt,
+  IsNotEmpty,
+  IsString,
+  Max,
+  Min,
+  validateSync,
+} from 'class-validator';
 
 export enum NodeEnvironment {
   Development = 'development',
   Test = 'test',
   Production = 'production',
 }
+
+/**
+ * Environment variables are always strings. Accept only the literal values
+ * "true" and "false"; anything else stays a string and fails @IsBoolean, so a
+ * typo such as "ture" is rejected instead of silently becoming false.
+ */
+const toBoolean = ({ value }: { value: unknown }): unknown => {
+  if (value === 'true') return true;
+  if (value === 'false') return false;
+  return value;
+};
 
 /**
  * Typed, validated view of the environment. Only the variables declared here
@@ -25,6 +45,70 @@ export class EnvironmentVariables {
   @Min(1)
   @Max(65535)
   API_PORT = 3000;
+
+  @Expose()
+  @IsString()
+  @IsNotEmpty()
+  DB_HOST!: string;
+
+  @Expose()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(65535)
+  DB_PORT = 1433;
+
+  @Expose()
+  @IsString()
+  @IsNotEmpty()
+  DB_NAME!: string;
+
+  @Expose()
+  @IsString()
+  @IsNotEmpty()
+  DB_USER!: string;
+
+  @Expose()
+  @IsString()
+  @IsNotEmpty()
+  DB_PASSWORD!: string;
+
+  /** TLS for the TDS connection. Tedious encrypts by default; keep it on. */
+  @Expose()
+  @Transform(toBoolean)
+  @IsBoolean()
+  DB_ENCRYPT = true;
+
+  /**
+   * Skips certificate validation. Only acceptable against the local SQL
+   * Server container, which uses a self-signed certificate.
+   */
+  @Expose()
+  @Transform(toBoolean)
+  @IsBoolean()
+  DB_TRUST_SERVER_CERTIFICATE = false;
+}
+
+/** Environments that only ever talk to a local SQL Server container. */
+const LOCAL_ENVIRONMENTS: ReadonlySet<NodeEnvironment> = new Set([
+  NodeEnvironment.Development,
+  NodeEnvironment.Test,
+]);
+
+/** Rules that involve more than one variable. */
+function crossFieldErrors(env: EnvironmentVariables): string[] {
+  const errors: string[] = [];
+
+  if (
+    env.DB_TRUST_SERVER_CERTIFICATE &&
+    !LOCAL_ENVIRONMENTS.has(env.NODE_ENV)
+  ) {
+    errors.push(
+      `DB_TRUST_SERVER_CERTIFICATE=true is only allowed when NODE_ENV is development or test (got "${env.NODE_ENV}")`,
+    );
+  }
+
+  return errors;
 }
 
 /**
@@ -42,6 +126,9 @@ export function validateEnv(
   const errors = validateSync(env).flatMap((error) =>
     Object.values(error.constraints ?? {}),
   );
+  if (errors.length === 0) {
+    errors.push(...crossFieldErrors(env));
+  }
 
   if (errors.length > 0) {
     throw new Error(

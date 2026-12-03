@@ -72,6 +72,16 @@ services:
       # production configuration differs.
       NODE_ENV: development
       API_PORT: 3000
+      DB_HOST: mssql
+      DB_PORT: 1433
+      DB_NAME: ${DB_NAME:-job_tracker}
+      # SA is used for local development only. Production uses separate
+      # least-privilege logins for the application and for migrations.
+      DB_USER: sa
+      DB_PASSWORD: ${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD in .env}
+      DB_ENCRYPT: "true"
+      # The local container uses a self-signed certificate.
+      DB_TRUST_SERVER_CERTIFICATE: "true"
     ports:
       - "127.0.0.1:${API_PORT:-3000}:3000"
 
