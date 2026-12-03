@@ -15,6 +15,7 @@
     "typescript/no-misused-promises": "error",
     "typescript/await-thenable": "error",
     "no-console": "error",
-    "typescript/no-extraneous-class": ["warn", { "allowWithDecorator": true }]
+    "typescript/no-extraneous-class": ["warn", { "allowWithDecorator": true }],
+    "typescript/no-unsafe-class-instance-assignment": "off"
   }
 }
