@@ -115,8 +115,8 @@ Compose starts the services in order:
 
 1. `mssql`: SQL Server 2022. Its healthcheck logs in with `sqlcmd` and runs
    `SELECT 1`, so it reports healthy only once SQL Server accepts connections,
-   not merely when the process is running. The first start takes about
-   30–60 seconds.
+   not merely when the process is running. Once the image is downloaded,
+   this usually takes seconds; allow up to a minute on slower machines.
 2. `db-init`: a one-shot job that waits for `mssql` to be healthy, creates the
    database named in `DB_NAME` if it does not exist, and exits. `docker compose
    ps -a` shows it as `Exited (0)` when it succeeded.

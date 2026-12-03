@@ -288,12 +288,14 @@ returns a `DATE` as a JavaScript `Date` at midnight UTC, and Sequelize 6's
 `DATEONLY` parser then formats it with `moment(value).format('YYYY-MM-DD')`
 in the **local time zone of the Node.js process**
 (`lib/dialects/mssql/data-types.js`). In any time zone west of UTC this gives
-the previous day:
+the previous day. Measured against the local SQL Server container through the
+API's own Sequelize options:
 
 | Process time zone | Stored | Read |
 | --- | --- | --- |
 | `UTC` | `2026-12-03` | `2026-12-03` |
 | `America/Santiago` | `2026-12-03` | `2026-12-02` |
+| `America/Bogota` | `2026-12-03` | `2026-12-02` |
 
 The API container is not affected because the Node.js Alpine image runs in
 UTC, but the API run on a developer machine is. No code reads `DATE` columns
