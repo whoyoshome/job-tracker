@@ -143,6 +143,12 @@ describe('Application DTOs with the real ValidationPipe', () => {
       await expect(update({ status: null })).resolves.toEqual(['status']);
     });
 
+    it('keeps the inherited status validators in PATCH, where status is redeclared for Swagger', async () => {
+      await expect(update({ status: 'offer' })).resolves.toEqual([]);
+      await expect(update({ status: 'hired' })).resolves.toEqual(['status']);
+      await expect(update({ status: 'Offer' })).resolves.toEqual(['status']);
+    });
+
     it('rejects an unknown source', async () => {
       await expect(create({ source: 'LinkedIn' })).resolves.toEqual(['source']);
     });

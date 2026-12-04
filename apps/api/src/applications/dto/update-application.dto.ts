@@ -1,9 +1,13 @@
-import { PartialType } from '@nestjs/swagger';
+import { ApiPropertyOptional, PartialType } from '@nestjs/swagger';
+import {
+  APPLICATION_STATUSES,
+  type ApplicationStatus,
+} from '../application.constants';
 import { CreateApplicationDto } from './create-application.dto';
 
 /**
  * Body of PATCH /applications/:id: every field of CreateApplicationDto,
- * optional. No field is redeclared.
+ * optional, with the same validators.
  *
  * skipNullProperties: false makes PartialType skip only `undefined`, so an
  * omitted field is left unchanged while `null` is still validated: it clears
@@ -12,4 +16,13 @@ import { CreateApplicationDto } from './create-application.dto';
  */
 export class UpdateApplicationDto extends PartialType(CreateApplicationDto, {
   skipNullProperties: false,
-}) {}
+}) {
+  // Redeclared only to replace the Swagger description inherited from POST
+  // (where an omitted status defaults to 'applied'). The validators are
+  // still the inherited ones.
+  @ApiPropertyOptional({
+    enum: APPLICATION_STATUSES,
+    description: 'Omit to keep the current status',
+  })
+  override status?: ApplicationStatus;
+}
