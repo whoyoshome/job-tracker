@@ -5,5 +5,8 @@
   "transform": {
     "^.+\\.ts$": "ts-jest"
   },
-  "testEnvironment": "node"
+  "testEnvironment": "node",
+  "globalSetup": "<rootDir>/e2e-global-setup.ts",
+  "setupFiles": ["<rootDir>/e2e-setup.ts"],
+  "maxWorkers": 1
 }

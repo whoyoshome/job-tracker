@@ -11,7 +11,9 @@ import { buildSequelizeOptions } from '../src/database/sequelize-options';
 
 /**
  * Runs against a real SQL Server: start it first with
- * `docker compose up -d mssql db-init` (see README).
+ * `docker compose up -d mssql db-init` (see README). Like every E2E file, it
+ * connects to job_tracker_test (set by test/e2e-setup.ts), which must have
+ * been created once with db-init.
  */
 describe('GET /health (e2e)', () => {
   let app: INestApplication<App>;
