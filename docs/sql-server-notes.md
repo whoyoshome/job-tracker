@@ -248,10 +248,11 @@ for notes.
 
 The API validates every length before writing, so a value that is too long is
 a `400` instead of a SQL Server error. The limits match the columns (200 and
-2048), plus 10,000 for `notes`, which the column does not limit. They count
-UTF-16 code units, the unit `NVARCHAR` counts, and not JavaScript characters
-or Unicode code points: an emoji outside the Basic Multilingual Plane, such as
-😀, takes two code units, so `NVARCHAR(200)` holds at most 100 of them. The
+2048), plus 10,000 for `notes`, a limit of the API (the `NVARCHAR(MAX)` column
+allows up to 2 GB). They count UTF-16 code units, the unit `NVARCHAR` counts,
+and not visible characters or Unicode code points: an emoji outside the Basic
+Multilingual Plane, such as 😀, takes two code units, so `NVARCHAR(200)` holds
+at most 100 of them. The
 validator (`src/common/max-utf16-length.decorator.ts`) compares
 `string.length`, which counts UTF-16 code units. class-validator's
 `@MaxLength` is not used: it counts code points, so `@MaxLength(200)` accepts
@@ -421,10 +422,10 @@ only apply to rows inserted without those columns, such as with raw SQL.
   computer wakes from sleep). The difference does not matter for ordering
   applications, which uses `applied_at` and `id`.
 - **Updates outside the API** (raw queries, a SQL client) do not touch
-  `updated_at`; that would need a trigger. Sequelize inserts with
-  `OUTPUT INSERTED.*`, which SQL Server rejects on a table with triggers
-  unless the model declares `hasTrigger: true`: adding a trigger requires
-  that change too.
+  `updated_at`; that would need a trigger. Sequelize inserts with an
+  `OUTPUT INSERTED.<column>, ...` clause to read the new row back, which SQL
+  Server rejects on a table with triggers unless the model declares
+  `hasTrigger: true`: adding a trigger requires that change too.
 
 #### Calendar dates (`DATE`)
 
@@ -566,8 +567,8 @@ Server 2022 CU28):
 | `TZ` on Alpine (`node:26.13.1-alpine`) | Applied: Bogotá 300, Santiago 180 and local midnight of 2026-09-06 at 01:00; `UTC` resolves as `UTC` |
 | Invalid zone | Falls back to offset 0 without a warning: resolved as `Etc/Unknown` on Windows, `undefined` on Alpine |
 
-The time zone suite itself has only run on Windows; it runs on Linux with the
-Jenkins pipeline (PR 7).
+The time zone suite itself has only run on Windows; it will first run on
+Linux in the Jenkins pipeline (PR 7, planned).
 
 **Daylight saving time in Chile.** In 2026, `America/Santiago` moves from
 −03 to −04 at 2026-04-05 03:00 UTC (23:00–24:00 on April 4 happens twice) and
@@ -613,9 +614,10 @@ Accepted so far and left for later PRs (production items are in the
   timeout when such a migration appears.
 - **`/health` does not check the schema** (see
   [What /health guarantees](#connection-sequelize-and-tedious)).
-- **Migrations are run by hand.** There is no automatic migration step, no
-  lock against two runners at once, and `db:migrate:undo` is not blocked in
-  production.
+- **Migrations are run by hand.** Only `job_tracker_test` is migrated
+  automatically, by the API E2E suite. There is no migration step on API
+  startup or deployment, no lock against two runners at once, and
+  `db:migrate:undo` is not blocked in production.
 - **Everything runs as `sa` locally,** so permission problems of the future
   least-privilege logins would only show up outside local development.
 - **`mssql_data` is the only copy of the data.** `docker compose down -v`

@@ -35,7 +35,7 @@ A fix split out of PR 2 so it can be reviewed on its own.
 - A startup check that fails if the Sequelize internals the fix relies on
   change.
 - Calendar dates written as `'YYYY-MM-DD'` strings (documented here, enforced
-  in PR 2).
+  in PR 2b).
 - Unit tests, and an E2E suite run in a separate process for
   `America/Bogota`, `America/Santiago` and `UTC`.
 - Documentation in the [SQL Server notes](sql-server-notes.md#calendar-dates-date).
@@ -92,5 +92,6 @@ evaluated afterwards.
 
 The pipeline must automate the steps that are manual today before the E2E
 tests: creating the `job_tracker_test` database (the `db-init` run with
-`DB_NAME=job_tracker_test`) and the `.env` database used by the calendar date
-suite. It is also the first run of the calendar date suite on Linux.
+`DB_NAME=job_tracker_test`) and the database the calendar date suite connects
+to (`DB_NAME`, `job_tracker` locally). It will also be the first run of the
+calendar date suite on Linux.

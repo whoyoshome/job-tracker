@@ -309,8 +309,8 @@ authentication yet.
   `status`; an empty, repeated or unknown value, or any other parameter,
   returns `400`.
 - **Request bodies** must be sent with `Content-Type: application/json`. A
-  body sent with another content type is not read, so the request fails
-  validation with `400`. Unknown fields are rejected with `400`
+  body sent with another content type is not read: the request is handled as
+  if it had no body and fails with `400`. Unknown fields are rejected with `400`
   (`property <name> should not exist`).
 
 ### Fields
@@ -396,8 +396,8 @@ HTTP/1.1 201 Created
 }
 ```
 
-An optional field can be omitted or sent as `null`; both store no value
-(`status` cannot be `null`).
+Any optional field except `status` can be omitted or sent as `null`; both
+store no value. An omitted `status` stores `applied`, and `null` is rejected.
 
 ### Update: `PATCH /applications/{id}`
 
@@ -433,7 +433,7 @@ Error responses have this shape:
 
 | Status | When | Body |
 | --- | --- | --- |
-| `400` | Validation failed, or a business rule was broken | `{ "message": ["..."], "error": "Bad Request", "statusCode": 400 }`, one message per problem |
+| `400` | Validation failed, or a business rule was broken | `{ "message": ["..."], "error": "Bad Request", "statusCode": 400 }`, one message per failed rule (a field can have several) |
 | `400` | The body is not valid JSON | `{ "message": "<parser message>", "error": "Bad Request", "statusCode": 400 }`: here `message` is a single string |
 | `404` | No application has that `id` | `{ "message": "Application 42 not found", "error": "Not Found", "statusCode": 404 }` |
 | `503` | The database was unavailable: SQL Server could not be reached or refused the login, or the connection broke or timed out during the query | `{ "message": "Database unavailable", "error": "Service Unavailable", "statusCode": 503 }` |
@@ -459,9 +459,10 @@ For example, a `POST` with an unknown `source` and a lowercase currency:
   created. Repeating a `PATCH` or a `DELETE` has the same effect as sending
   it once; a repeated `DELETE` returns `404` if the first one was applied. See
   [Database errors](docs/sql-server-notes.md#database-errors-503-and-500).
-- **`500` responses carry no detail.** The API log has a one-line summary of
-  the database error (error name, driver code, SQL Server error number and
-  message), without the SQL text or the values sent.
+- **`500` responses carry no detail.** When the cause is a database error,
+  the API log has a one-line summary of it (error name, driver code, SQL
+  Server error number and message), without the SQL text or the values
+  sent.
 
 ## Tests and code quality
 
@@ -480,13 +481,15 @@ the real SQL Server and use two databases:
 
 | Suite | Command | Database | What it writes |
 | --- | --- | --- | --- |
-| API | `npm run test:e2e:api` | `job_tracker_test`, always, whatever `.env` says | Creates and deletes applications; empties the `applications` table before each test |
+| API | `npm run test:e2e:api` | `job_tracker_test`, always, whatever `.env` says | Applies pending migrations; creates and deletes applications, and empties the `applications` table before each Applications API test |
 | Calendar dates | `npm run test:e2e:timezones` | The `.env` database (`DB_NAME`, normally `job_tracker`) | Nothing: global temporary tables in `tempdb`, inside transactions that are always rolled back |
 
 Your development data in `job_tracker` is therefore never modified by the
 tests.
 
 ### Before the first E2E run
+
+Run these commands from the repository root, where `docker-compose.yml` is.
 
 1. Start the database and wait for `db-init` to show `Exited (0)`:
 
@@ -495,9 +498,9 @@ tests.
    docker compose ps -a
    ```
 
-2. Create the test database **once**, from the repository root. The
-   `db-init` service creates the database named in `DB_NAME`, so the command
-   sets `DB_NAME=job_tracker_test` for that one run only:
+2. Create the test database **once**. The `db-init` service creates the
+   database named in `DB_NAME`, so the command sets
+   `DB_NAME=job_tracker_test` for that one run only:
 
    PowerShell (it restores your previous `DB_NAME`, or removes it if it was
    not set, even when the command fails):
