@@ -1,0 +1,3 @@
+# Normalize line endings to LF. Files mounted or copied into Linux containers
+# (SQL scripts, shell commands in docker-compose.yml) must not contain CRLF.
+* text=auto eol=lf

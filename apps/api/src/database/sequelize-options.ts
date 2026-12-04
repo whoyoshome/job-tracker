@@ -1,0 +1,58 @@
+import type { Options } from 'sequelize';
+import type { EnvironmentVariables } from '../config/env.validation';
+
+export type DatabaseSettings = Pick<
+  EnvironmentVariables,
+  | 'DB_HOST'
+  | 'DB_PORT'
+  | 'DB_NAME'
+  | 'DB_USER'
+  | 'DB_PASSWORD'
+  | 'DB_ENCRYPT'
+  | 'DB_TRUST_SERVER_CERTIFICATE'
+>;
+
+/**
+ * Sequelize options for SQL Server through the Tedious driver. Shared by the
+ * Nest provider and the migration CLI so both connect the same way.
+ */
+export function buildSequelizeOptions(settings: DatabaseSettings): Options {
+  return {
+    dialect: 'mssql',
+    host: settings.DB_HOST,
+    port: settings.DB_PORT,
+    database: settings.DB_NAME,
+    username: settings.DB_USER,
+    password: settings.DB_PASSWORD,
+    // Timestamps are written and read as UTC.
+    timezone: '+00:00',
+    // SQL logging stays off; it would print every query to stdout.
+    logging: false,
+    pool: {
+      max: 5,
+      min: 0,
+      // Fail fast instead of queueing requests while the database is down.
+      acquire: 10_000,
+      idle: 10_000,
+    },
+    // Passed to Tedious as `config.options`.
+    dialectOptions: {
+      options: {
+        encrypt: settings.DB_ENCRYPT,
+        // Always set explicitly: Sequelize 6 defaults this to true for mssql
+        // (lib/dialects/mssql/connection-manager.js), while Tedious defaults
+        // to false. Leaving it unset would silently accept any certificate.
+        trustServerCertificate: settings.DB_TRUST_SERVER_CERTIFICATE,
+        // Tedious's default, stated explicitly: DATETIME2/DATETIME values
+        // without an offset are interpreted as UTC.
+        useUTC: true,
+        // Tedious defaults both to 15 s, longer than the pool's 10 s acquire
+        // timeout. Keeping them shorter means a connection attempt or a query
+        // against an unresponsive server fails and frees its pool slot
+        // instead of outliving the request (or /health check) that started it.
+        connectTimeout: 5_000,
+        requestTimeout: 8_000,
+      },
+    },
+  };
+}
