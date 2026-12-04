@@ -208,6 +208,54 @@ function formatOffset(minutesWestOfUtc: number): string {
   return `UTC${sign}${hh}:${mm}`;
 }
 
+// No hooks and no database: these checks run, and report the zone, even
+// when SQL Server is down.
+describe(`Process time zone ${LABEL}`, () => {
+  it('is the zone requested by the launcher', () => {
+    expect(Intl.DateTimeFormat().resolvedOptions().timeZone).toBe(zone);
+  });
+
+  it(`reads midnight UTC of 2026-12-03 as day ${IS_UTC ? 3 : 2} in local time`, () => {
+    expect(SENTINEL.getDate()).toBe(IS_UTC ? 3 : 2);
+  });
+
+  if (zone === 'America/Santiago') {
+    it('has the 2026 Chilean daylight saving transitions', () => {
+      const observed = {
+        sep6MidnightHours: new Date(2026, 8, 6).getHours(),
+        apr5MidnightHours: new Date(2026, 3, 5).getHours(),
+        apr5MidnightOffset: new Date(2026, 3, 5).getTimezoneOffset(),
+        apr4RepeatedHourOffset: new Date(
+          2026,
+          3,
+          4,
+          23,
+          30,
+        ).getTimezoneOffset(),
+      };
+      try {
+        // 2026-09-06 00:00 does not exist (clocks jump to 01:00). 2026-04-05
+        // 00:00 exists once, at -04. 23:00-24:00 on 2026-04-04 happens twice
+        // and JavaScript picks the first one, at -03.
+        expect(observed).toEqual({
+          sep6MidnightHours: 1,
+          apr5MidnightHours: 0,
+          apr5MidnightOffset: 240,
+          apr4RepeatedHourOffset: 180,
+        });
+      } catch (error) {
+        throw new Error(
+          `Node's time zone data (tzdata ${process.versions.tz ?? 'unknown'}) ` +
+            'no longer has the 2026 transitions of America/Santiago that ' +
+            'this suite was written for. This is a tzdata change, not a ' +
+            `problem with the DATE parser. Observed: ${JSON.stringify(observed)}`,
+          { cause: error },
+        );
+      }
+    });
+  }
+});
+
 describe(`SQL Server DATE values ${LABEL}`, () => {
   beforeAll(async () => {
     moduleRef = await Test.createTestingModule({
@@ -253,52 +301,6 @@ describe(`SQL Server DATE values ${LABEL}`, () => {
   afterAll(async () => {
     // Runs DatabaseModule.onApplicationShutdown, which closes the pool.
     await moduleRef?.close();
-  });
-
-  describe('process time zone', () => {
-    it('is the zone requested by the launcher', () => {
-      expect(Intl.DateTimeFormat().resolvedOptions().timeZone).toBe(zone);
-    });
-
-    it(`reads midnight UTC of 2026-12-03 as day ${IS_UTC ? 3 : 2} in local time`, () => {
-      expect(SENTINEL.getDate()).toBe(IS_UTC ? 3 : 2);
-    });
-
-    if (zone === 'America/Santiago') {
-      it('has the 2026 Chilean daylight saving transitions', () => {
-        const observed = {
-          sep6MidnightHours: new Date(2026, 8, 6).getHours(),
-          apr5MidnightHours: new Date(2026, 3, 5).getHours(),
-          apr5MidnightOffset: new Date(2026, 3, 5).getTimezoneOffset(),
-          apr4RepeatedHourOffset: new Date(
-            2026,
-            3,
-            4,
-            23,
-            30,
-          ).getTimezoneOffset(),
-        };
-        try {
-          // 2026-09-06 00:00 does not exist (clocks jump to 01:00). 2026-04-05
-          // 00:00 exists once, at -04. 23:00-24:00 on 2026-04-04 happens twice
-          // and JavaScript picks the first one, at -03.
-          expect(observed).toEqual({
-            sep6MidnightHours: 1,
-            apr5MidnightHours: 0,
-            apr5MidnightOffset: 240,
-            apr4RepeatedHourOffset: 180,
-          });
-        } catch (error) {
-          throw new Error(
-            `Node's time zone data (tzdata ${process.versions.tz ?? 'unknown'}) ` +
-              'no longer has the 2026 transitions of America/Santiago that ' +
-              'this suite was written for. This is a tzdata change, not a ' +
-              `problem with the DATE parser. Observed: ${JSON.stringify(observed)}`,
-            { cause: error },
-          );
-        }
-      });
-    }
   });
 
   it('reads DATE values cast by SQL Server as the same day', async () => {

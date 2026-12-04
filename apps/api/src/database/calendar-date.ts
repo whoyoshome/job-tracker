@@ -32,9 +32,9 @@ export function parseCalendarDate(value: Date): string {
  *
  * The change is process-wide and idempotent. It must run before a Sequelize
  * instance is created; `buildSequelizeOptions()` calls it for that reason.
- * Writes are not affected: calendar dates are passed to Sequelize as
- * `YYYY-MM-DD` strings, never as `Date` objects (see
- * docs/sql-server-notes.md).
+ * Writes are not patched: callers must pass calendar dates to Sequelize as
+ * `YYYY-MM-DD` strings, never as `Date` objects, which are still shifted
+ * (see docs/sql-server-notes.md).
  *
  * @throws Error when the Sequelize internals no longer have the expected
  *   shape, so the API fails at startup instead of returning shifted dates.

@@ -18,9 +18,10 @@ export type DatabaseSettings = Pick<
  * Nest provider and the migration CLI so both connect the same way.
  *
  * It also installs the process-wide parser that reads SQL Server `DATE`
- * columns as calendar days (see calendar-date.ts). Every Sequelize instance
- * in the project is created as `new Sequelize(buildSequelizeOptions(...))`,
- * so the parser is in place before the instance registers its type parsers.
+ * columns as calendar days (see calendar-date.ts). The API, the migration CLI
+ * and the E2E tests create their instance as
+ * `new Sequelize(buildSequelizeOptions(...))`, so the parser is in place
+ * before that instance registers its type parsers.
  */
 export function buildSequelizeOptions(settings: DatabaseSettings): Options {
   installCalendarDateParser();
