@@ -9,8 +9,9 @@ the [README](../README.md).
 
 The work is split into steps, each delivered as one pull request and numbered
 "PR 1", "PR 2", ... in the [roadmap](ROADMAP.md). Statements about code that
-later PRs will add (the Sequelize models, the REST endpoints) are marked as
-planned.
+later PRs will add (the frontend, pagination, concurrency control) are marked
+as planned. The REST contract itself is described in the
+[README](../README.md#applications-api).
 
 ## Local-only setup and what production needs
 
@@ -150,6 +151,53 @@ no equivalent tool, so the healthcheck logs in and runs a query:
   same convention; the steps are in the
   [README](../README.md#adding-a-migration).
 
+## Database errors: 503 and 500
+
+Sequelize turns driver errors into its own classes. A global Nest exception
+filter (`src/common/database-exception.filter.ts`) maps them to HTTP
+responses; the bodies are listed in the
+[README](../README.md#errors).
+
+**`503 Database unavailable`** when the database could not be used:
+
+- Any `ConnectionError`, raised when Sequelize cannot open a connection:
+  refused, host not found or unreachable, connection timeout, no free pool
+  slot within `acquire`, and `AccessDeniedError`. The last one also covers a
+  wrong password and a database that does not exist, which SQL Server reports
+  as a failed login (see [Database creation](#database-creation)); the log
+  line names the error, so it can be told apart from an outage.
+- A `DatabaseError` whose driver code (`error.parent.code`, set by Tedious) is
+  one of `ETIMEOUT` (the query exceeded `requestTimeout`), `ECLOSE` (the
+  connection closed during the request), `EINVALIDSTATE` (a request on a
+  connection in an unusable state) or `ECONNRESET` (the socket was reset).
+
+The list only grows with evidence: a code is added after it has been seen in a
+real failure, not because it sounds transient. Any other error, including a
+mid-query failure reported with a code that is not in the list (for example
+`EPIPE`), a constraint violation, a conversion error or a deadlock (error
+1205), returns the generic `500`, exactly the body of any other unhandled
+error. A 503 is a warning in the log; a 500 is logged as an error.
+
+**What is logged.** Only a one-line summary: the error name, the driver code,
+the SQL Server error number and the message, for example
+`SequelizeDatabaseError code=EREQUEST number=8134: Divide by zero error
+encountered.` The SQL text and the parameter values are never logged, because
+they may contain personal data (contact names, notes). The logged stack trace
+is the filter's, not the original error's; the summary identifies the failure.
+
+**A 503 on a write does not mean the write was not applied.** A timeout or a
+broken connection can happen after SQL Server committed the change, and the
+API cannot tell the difference:
+
+- **`POST`:** sending it again can create a duplicate application. The client
+  should list the applications before retrying. Idempotency keys are out of
+  scope for now.
+- **`PATCH` and `DELETE`:** repeating them has the same effect as sending them
+  once; a repeated `DELETE` returns `404` if the first one was applied.
+
+The Swagger description of the 503 on `POST`, `PATCH` and `DELETE` warns
+about it too.
+
 ## The `applications` table
 
 | Column | Type | Null | Notes |
@@ -195,8 +243,21 @@ character, at two bytes per character for Latin text. (SQL Server 2019 added
 
 Lengths: `NVARCHAR(200)` for names and roles; `NVARCHAR(2048)` for URLs, a
 common practical limit; `NVARCHAR(MAX)` (up to 2 GB, equivalent to `text`) for
-free-form notes. The API will validate the length of notes (planned). A `MAX`
-column cannot be an index key, which is acceptable for notes.
+free-form notes. A `MAX` column cannot be an index key, which is acceptable
+for notes.
+
+The API validates every length before writing, so a value that is too long is
+a `400` instead of a SQL Server error. The limits match the columns (200 and
+2048), plus 10,000 for `notes`, which the column does not limit. They count
+UTF-16 code units, the unit `NVARCHAR` counts, and not JavaScript characters
+or Unicode code points: an emoji outside the Basic Multilingual Plane, such as
+😀, takes two code units, so `NVARCHAR(200)` holds at most 100 of them. The
+validator (`src/common/max-utf16-length.decorator.ts`) compares
+`string.length`, which counts UTF-16 code units. class-validator's
+`@MaxLength` is not used: it counts code points, so `@MaxLength(200)` accepts
+200 emojis (400 code units, measured), which SQL Server would then reject.
+OpenAPI's `maxLength` also counts code points, so the Swagger description of
+each limited field says "UTF-16 code units".
 
 `source` and `status` are `NVARCHAR` like every other text column, although
 their values are ASCII codes; the few extra bytes keep the text columns
@@ -290,8 +351,31 @@ comparison with `NULL` yields. That is why
   PostgreSQL driver (`pg`) returns `numeric` as a string. A double holds 15–17
   significant digits, so a 12-digit value survives the round trip unchanged,
   but a value such as `0.10` is not exact in binary: the API must not do
-  arithmetic on amounts as floating-point numbers. How the API represents
-  amounts is decided with the models (planned).
+  arithmetic on amounts as floating-point numbers.
+
+How the API carries amounts (PR 2b):
+
+- **Over HTTP, a string.** `salaryExpectation` is a JSON string such as
+  `"85000.50"`, validated with a pattern that only accepts what
+  `DECIMAL(12,2)` can store: 0 to 9,999,999,999.99, up to two decimals, no
+  sign, leading zeros or exponent. A JSON number would already have been
+  parsed into a double before validation, so the API cannot tell `0.1` from
+  `0.1000000000000000055`; a string reaches it exactly as sent.
+- **To the driver, a number.** The service converts the validated string with
+  `Number()` in one place (`toDecimalNumber` in `applications.service.ts`),
+  keeping `null` (clears the amount) and `undefined` (leaves it out). Sequelize
+  then types the parameter from the JavaScript value. Every value the pattern
+  accepts has at most 12 significant digits, fewer than the 15 a double always
+  preserves, so the value SQL Server stores is the one that was sent. This was
+  measured on 1,522 values, and the E2E tests check the edges (`0`, `0.01`,
+  `0.1`, `2147483647`, `2147483648`, `9999999999.99`) through SQL Server.
+- **Back over HTTP, a string with two decimals.** Tedious returns the column
+  as a number; the response formats it with `toFixed(2)`, so `0.1` is
+  returned as `"0.10"`. `null` stays `null`.
+- **Currency rule.** `CK_applications_salary_currency_required` is checked
+  first by the API, which returns a `400` with a readable message. On `PATCH`
+  the API checks the row as it would be after the change, so removing the
+  currency of a row with an amount is rejected too.
 
 ### Dates and times
 
@@ -317,11 +401,30 @@ Instants:
 - Tedious's `useUTC: true` (its default, set explicitly) interprets values of
   types without an offset as UTC.
 - Neither SQL Server nor PostgreSQL has MySQL's `ON UPDATE CURRENT_TIMESTAMP`.
-  The `DEFAULT` only applies on insert. Once the models exist (planned),
-  Sequelize will set `updated_at` when a row is updated through a model
-  method; the models must map Sequelize's `createdAt`/`updatedAt` to these
-  snake_case columns (`underscored: true` or explicit field names). Updates
-  made with raw queries or outside the application would need a trigger.
+  The `DEFAULT` only applies on insert.
+
+**Who writes the timestamps (PR 2b).** The `Application` model uses
+`timestamps: true` and `underscored: true`, so Sequelize maps
+`createdAt`/`updatedAt` to `created_at`/`updated_at` and fills them from the
+**Node.js clock**: both on `create`, and `updated_at` on every `save` that
+changes at least one column. The API never relies on the column defaults; they
+only apply to rows inserted without those columns, such as with raw SQL.
+
+- **Why the Node clock.** The alternative, a model default of
+  `sequelize.fn('SYSUTCDATETIME')`, would leave the `Fn` object on the
+  instance after `save()` instead of the stored value, so every `PATCH` would
+  need an extra `reload()` query to return the real timestamp.
+- **Consequence: two clocks.** Rows written by the API carry the time of the
+  machine running Node; the defaults use SQL Server's clock. When the API runs
+  on the host, that is the Windows clock, while SQL Server runs in Docker's
+  Linux VM, whose clock can drift from the host's (for example after the
+  computer wakes from sleep). The difference does not matter for ordering
+  applications, which uses `applied_at` and `id`.
+- **Updates outside the API** (raw queries, a SQL client) do not touch
+  `updated_at`; that would need a trigger. Sequelize inserts with
+  `OUTPUT INSERTED.*`, which SQL Server rejects on a table with triggers
+  unless the model declares `hasTrigger: true`: adding a trigger requires
+  that change too.
 
 #### Calendar dates (`DATE`)
 
@@ -396,10 +499,13 @@ dates travel as `'YYYY-MM-DD'` strings end to end: never pass a `Date` to a
 `DATEONLY` attribute or to a `where` on a `DATE` column. With strings, writes
 keep their day in every zone measured, including Chile's daylight saving
 transitions. A `Date` still shifts; the time zone suite records that
-behavior. PR 2 enforces the contract: `string` model attributes, and DTOs
+behavior. PR 2b enforces the contract: `string` model attributes, and DTOs
 without `@Type(() => Date)`, validated with `@Matches(/^\d{4}-\d{2}-\d{2}$/)`
 together with `@IsISO8601({ strict: true })` (on its own, the latter also
-accepts a date with a time).
+accepts a date with a time). The combination also rejects impossible days
+(`2026-02-30`) and the years 0000–0099, so the range the API accepts is
+`0100-01-01` to `9999-12-31` (measured). That range is documented, not
+enforced by an extra rule: no realistic application date falls outside it.
 
 **Alternatives considered:**
 
@@ -483,14 +589,22 @@ learning exercise, to compare execution plans with and without it. It does
 not help an unfiltered list, and it has no tie-breaker for stable pagination.
 PR 3 adds the indexes for real access paths and is expected to replace it.
 
+The list endpoint (PR 2b) orders by `applied_at DESC, id DESC`, so rows on the
+same day always come back in the same order. The index key does not end with
+the `id DESC` tie-breaker, so it does not match the whole `ORDER BY`. That is
+irrelevant at this size; PR 3 decides the final index together with
+pagination.
+
 ## Known limitations
 
-Accepted for PR 1 and left for later PRs (production items are in the
+Accepted so far and left for later PRs (production items are in the
 [table above](#local-only-setup-and-what-production-needs)):
 
 - **A `Date` written to a `DATE` column still shifts** west of UTC (see
   [Calendar dates](#calendar-dates-date)). Calendar dates must be passed as
-  `'YYYY-MM-DD'` strings; PR 2 enforces it with `string` attributes and DTOs.
+  `'YYYY-MM-DD'` strings; the API enforces it with `string` attributes and
+  DTOs, but code that bypasses them (a script, a raw query) must follow the
+  same rule.
 - **The `DATE` fix relies on Sequelize internals.** The startup check catches
   a renamed or missing parser, not every internal change: after upgrading
   Sequelize, run `npm run test:e2e:timezones`.
@@ -505,4 +619,21 @@ Accepted for PR 1 and left for later PRs (production items are in the
 - **Everything runs as `sa` locally,** so permission problems of the future
   least-privilege logins would only show up outside local development.
 - **`mssql_data` is the only copy of the data.** `docker compose down -v`
-  deletes it; there is no backup.
+  deletes it, including `job_tracker_test`; there is no backup.
+- **`PATCH` uses no transaction or lock** (concurrency is PR 3). It reads the
+  row, applies the changes in memory and saves them. Two concurrent `PATCH`
+  requests can lose one of the updates; if both pass the currency check on
+  their own but the result breaks it, SQL Server rejects the second with
+  error 547 (`CHECK` constraint), which returns a `500`; and a `PATCH` that
+  races a `DELETE` can return `200` for a row that no longer exists, because
+  Sequelize does not check how many rows the `UPDATE` affected.
+- **A `503` on a write may hide a successful write,** and a retried `POST`
+  can create a duplicate (see
+  [Database errors](#database-errors-503-and-500)). There are no idempotency
+  keys.
+- **Transient errors other than the 503 list return `500`,** including
+  deadlocks (error 1205), which could be retried.
+- **The list has no pagination;** it returns every row. PR 3 adds pagination.
+- **Creating `job_tracker_test` is a manual step** (see the
+  [README](../README.md#before-the-first-e2e-run)). The Jenkins pipeline
+  (PR 7) must automate it.
