@@ -5,6 +5,7 @@ import { Sequelize } from 'sequelize';
 import request from 'supertest';
 import type { App } from 'supertest/types';
 import { AppModule } from '../src/app.module';
+import { configureApp } from '../src/app.setup';
 import type { EnvironmentVariables } from '../src/config/env.validation';
 import { buildSequelizeOptions } from '../src/database/sequelize-options';
 
@@ -24,6 +25,7 @@ describe('GET /health (e2e)', () => {
       imports: [AppModule],
     }).compile();
     app = moduleRef.createNestApplication();
+    configureApp(app);
     await app.init();
 
     const response = await request(app.getHttpServer()).get('/health');
@@ -59,6 +61,7 @@ describe('GET /health (e2e)', () => {
       })
       .compile();
     app = moduleRef.createNestApplication({ logger: false });
+    configureApp(app);
     await app.init();
 
     const response = await request(app.getHttpServer()).get('/health');
