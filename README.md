@@ -11,11 +11,19 @@ split into steps, each delivered as one pull request and numbered "PR 1",
 
 ## Current status
 
-PR 1 (API foundation) is in place: the SQL Server setup, the database
-connection, the migration that creates the `applications` table, and
-`GET /health`. There are no application endpoints and no frontend yet. PR 2
-adds the Sequelize model and the REST endpoints for applications; see the
-[roadmap](docs/ROADMAP.md) for the rest.
+The backend for applications is in place:
+
+- **PR 1 (API foundation):** the SQL Server setup, the database connection,
+  the migration that creates the `applications` table, and `GET /health`.
+- **PR 2a (calendar dates):** SQL Server `DATE` values keep their calendar day
+  in any time zone of the Node.js process.
+- **PR 2b (Applications API):** the Sequelize model and the REST endpoints to
+  create, list, read, update and delete applications (see
+  [Applications API](#applications-api)), with unit tests and E2E tests
+  against a dedicated test database.
+
+There is no frontend yet, and the API has no authentication or pagination.
+See the [roadmap](docs/ROADMAP.md) for the next steps.
 
 ## Stack
 
@@ -34,6 +42,11 @@ adds the Sequelize model and the REST endpoints for applications; see the
 
 ```
 apps/api/                    NestJS API (own package.json and Dockerfile)
+  src/app.setup.ts           Validation pipe, error filter and Swagger, shared
+                             by main.ts and the E2E tests
+  src/applications/          /applications: model, DTOs, service, controller
+  src/common/                Shared pieces: database error filter, error
+                             response schema, validation helpers
   src/config/                Validated environment configuration
   src/database/              Sequelize provider and migrations:
     migrator.ts                builds the Umzug migrator (shared code)
@@ -42,6 +55,12 @@ apps/api/                    NestJS API (own package.json and Dockerfile)
   src/health/                GET /health
   test/                      E2E tests:
     health.e2e-spec.ts         GET /health against a real SQL Server
+    applications.e2e-spec.ts   the Applications API against job_tracker_test
+    applications-unavailable.e2e-spec.ts
+                               the Applications API with SQL Server unreachable
+    e2e-global-setup.ts        migrates job_tracker_test before the API suite
+    e2e-setup.ts               points every API E2E test at job_tracker_test
+    e2e-database.ts            guards that tests only clean job_tracker_test
     calendar-date.tz-spec.ts   SQL Server DATE values, run once per time zone
     run-timezone-tests.mts     runs that suite in each time zone
 apps/web/                    SvelteKit app (not implemented yet)
@@ -265,6 +284,187 @@ Attach with VS Code (**Run and Debug → Attach to Node Process**, or an
 `attach` launch configuration on port 9229) or with Chrome at
 `chrome://inspect`.
 
+## Applications API
+
+REST endpoints to manage job applications. Requests and responses are JSON.
+The interactive documentation (Swagger UI) at `http://localhost:3000/docs`
+describes the same contract and can send requests. The API has no
+authentication yet.
+
+| Method and path | Success | Errors |
+| --- | --- | --- |
+| `POST /applications` | `201` and the created application | `400`, `500`, `503` |
+| `GET /applications` | `200` and `{ "items": [...] }` | `400`, `500`, `503` |
+| `GET /applications?status=<status>` | `200`, only applications with that status | `400`, `500`, `503` |
+| `GET /applications/{id}` | `200` and the application | `400`, `404`, `500`, `503` |
+| `PATCH /applications/{id}` | `200` and the updated application | `400`, `404`, `500`, `503` |
+| `DELETE /applications/{id}` | `204`, empty body | `400`, `404`, `500`, `503` |
+
+- **`id`** is a positive integer from 1 to 2147483647 (the range of the `INT`
+  column), written without sign, leading zeros, decimals or exponent: `abc`,
+  `0`, `-1`, `007`, `1.5`, `1e3` and `2147483648` return `400`.
+- **The list** returns every application, ordered by `appliedAt` (newest
+  first), then by `id` (highest first), so applications on the same day are
+  listed newest first. There is no pagination. The only query parameter is
+  `status`; an empty, repeated or unknown value, or any other parameter,
+  returns `400`.
+- **Request bodies** must be sent with `Content-Type: application/json`. A
+  body sent with another content type is not read: the request is handled as
+  if it had no body and fails with `400`. Unknown fields are rejected with `400`
+  (`property <name> should not exist`).
+
+### Fields
+
+| Field | Type | On create (`POST`) | Rules |
+| --- | --- | --- | --- |
+| `company` | string | Required | Leading and trailing whitespace is removed; must not be empty after that; at most 200 UTF-16 code units |
+| `role` | string | Required | Same rules as `company` |
+| `source` | string | Required | `linkedin`, `getonboard` or `other` |
+| `status` | string | Optional; `applied` when omitted | `applied`, `screening`, `interview`, `offer`, `rejected` or `withdrawn`. `null` is rejected |
+| `appliedAt` | string | Required | Calendar date, see below |
+| `followUpAt` | string or `null` | Optional | Calendar date, see below |
+| `contactName` | string or `null` | Optional | Trimmed like `company`; must not be empty after trimming; at most 200 UTF-16 code units |
+| `contactUrl` | string or `null` | Optional | An `http` or `https` URL including the protocol; at most 2048 UTF-16 code units |
+| `salaryExpectation` | string or `null` | Optional | Decimal string, see below. Requires `salaryCurrency` |
+| `salaryCurrency` | string or `null` | Optional | Three uppercase letters, the ISO 4217 format (for example `USD`, `COP`, `CLP`). The code itself is not checked against the ISO list |
+| `notes` | string or `null` | Optional | Kept exactly as sent (not trimmed); at most 10,000 UTF-16 code units |
+
+Responses always contain every field above, plus `id`, `createdAt` and
+`updatedAt`. A nullable field that has no value is returned as `null`, never
+omitted.
+
+- **Lengths** are counted in UTF-16 code units, the unit SQL Server's
+  `NVARCHAR` counts. Most characters count as one; an emoji such as 😀 counts
+  as two, so `company` accepts at most 100 of them.
+- **Calendar dates** (`appliedAt`, `followUpAt`) are strings in the format
+  `YYYY-MM-DD`, from `0100-01-01` to `9999-12-31`. They must be real days
+  (`2026-02-30` is rejected; `2028-02-29` is accepted) and must not include a
+  time (`2026-12-03T10:00:00Z` is rejected). They are returned exactly as
+  sent, in any time zone of the server; see
+  [Calendar dates](docs/sql-server-notes.md#calendar-dates-date).
+- **`salaryExpectation`** is a JSON string, not a number, so no precision is
+  lost in JavaScript: from `"0"` to `"9999999999.99"`, with up to two decimals
+  and no sign, leading zeros, thousands separators or exponent. A JSON number
+  such as `85000` is rejected. Responses always use exactly two decimals: `"0.1"`
+  is returned as `"0.10"`, `"85000"` as `"85000.00"`.
+- **An amount needs a currency.** When an application has a
+  `salaryExpectation`, it must also have a `salaryCurrency`; otherwise the
+  request fails with `400` and the message
+  `salaryCurrency is required when salaryExpectation is set`. A currency
+  without an amount is allowed. On `PATCH` the rule applies to the
+  application as it would be after the change (see below).
+- **`createdAt` and `updatedAt`** are ISO 8601 instants in UTC with
+  milliseconds, set by the API. `updatedAt` changes when a `PATCH` changes
+  at least one value.
+
+### Create: `POST /applications`
+
+Only `company`, `role`, `source` and `appliedAt` are required:
+
+```http
+POST /applications
+Content-Type: application/json
+
+{
+  "company": "Acme",
+  "role": "Backend Engineer",
+  "source": "linkedin",
+  "appliedAt": "2026-12-03",
+  "salaryExpectation": "85000",
+  "salaryCurrency": "USD"
+}
+```
+
+```http
+HTTP/1.1 201 Created
+
+{
+  "id": 1,
+  "company": "Acme",
+  "role": "Backend Engineer",
+  "source": "linkedin",
+  "status": "applied",
+  "appliedAt": "2026-12-03",
+  "followUpAt": null,
+  "contactName": null,
+  "contactUrl": null,
+  "salaryExpectation": "85000.00",
+  "salaryCurrency": "USD",
+  "notes": null,
+  "createdAt": "2026-12-04T05:58:24.377Z",
+  "updatedAt": "2026-12-04T05:58:24.377Z"
+}
+```
+
+Any optional field except `status` can be omitted or sent as `null`; both
+store no value. An omitted `status` stores `applied`, and `null` is rejected.
+
+### Update: `PATCH /applications/{id}`
+
+`PATCH` changes only the fields in the body:
+
+- **An omitted field keeps its current value.** This includes `status`.
+- **`null` clears a nullable field** (`followUpAt`, `contactName`,
+  `contactUrl`, `salaryExpectation`, `salaryCurrency`, `notes`). `null` in
+  `company`, `role`, `source`, `status` or `appliedAt` returns `400`.
+- **The body must contain at least one field.** `{}` returns `400` with the
+  message `At least one field must be provided to update an application`,
+  also when the `id` does not exist.
+- **The amount rule is checked on the result.** Setting an amount on an
+  application without a currency, or clearing the currency of an application
+  that has an amount, returns `400` and changes nothing. To change both, send
+  both: `{ "salaryExpectation": "90000", "salaryCurrency": "EUR" }`. Clearing
+  only the amount (`{ "salaryExpectation": null }`) keeps the currency.
+- Every field has the same validation rules as on create.
+
+```http
+PATCH /applications/1
+Content-Type: application/json
+
+{ "status": "interview", "followUpAt": "2026-12-10" }
+```
+
+The response is `200` with the whole updated application, in the same shape as
+the create response.
+
+### Errors
+
+Error responses have this shape:
+
+| Status | When | Body |
+| --- | --- | --- |
+| `400` | Validation failed, or a business rule was broken | `{ "message": ["..."], "error": "Bad Request", "statusCode": 400 }`, one message per failed rule (a field can have several) |
+| `400` | The body is not valid JSON | `{ "message": "<parser message>", "error": "Bad Request", "statusCode": 400 }`: here `message` is a single string |
+| `404` | No application has that `id` | `{ "message": "Application 42 not found", "error": "Not Found", "statusCode": 404 }` |
+| `503` | The database was unavailable: SQL Server could not be reached or refused the login, or the connection broke or timed out during the query | `{ "message": "Database unavailable", "error": "Service Unavailable", "statusCode": 503 }` |
+| `500` | Any other error, including any other database error | `{ "statusCode": 500, "message": "Internal server error" }` |
+
+For example, a `POST` with an unknown `source` and a lowercase currency:
+
+```json
+{
+  "message": [
+    "source must be one of the following values: linkedin, getonboard, other",
+    "salaryCurrency must match /^[A-Z]{3}$/ regular expression"
+  ],
+  "error": "Bad Request",
+  "statusCode": 400
+}
+```
+
+- **A `503` on a write does not mean the write failed.** When the connection
+  breaks or a query times out, SQL Server may already have committed the
+  change. A `POST` that returned `503` may have created the application:
+  list the applications before sending it again, or a duplicate may be
+  created. Repeating a `PATCH` or a `DELETE` has the same effect as sending
+  it once; a repeated `DELETE` returns `404` if the first one was applied. See
+  [Database errors](docs/sql-server-notes.md#database-errors-503-and-500).
+- **`500` responses carry no detail.** When the cause is a database error,
+  the API log has a one-line summary of it (error name, driver code, SQL
+  Server error number and message), without the SQL text or its parameters.
+  Some SQL Server error messages quote a value themselves; see
+  [Database errors](docs/sql-server-notes.md#database-errors-503-and-500).
+
 ## Tests and code quality
 
 From `apps/api`:
@@ -277,17 +477,82 @@ npm run lint
 npm run format:check
 ```
 
-Before running the E2E tests, start the database
-(`docker compose up -d mssql db-init`) and wait for `db-init` to show
-`Exited (0)`. They connect to the database configured in `.env` (`DB_NAME`)
-and run with `NODE_ENV=test` (set by Jest). They do not need the migrations
-and write nothing to that database, so your local data stays untouched.
+The unit tests need neither Docker nor a database. The E2E tests run against
+the real SQL Server and use two databases:
 
-`npm run test:e2e` runs two suites, one after the other:
+| Suite | Command | Database | What it writes |
+| --- | --- | --- | --- |
+| API | `npm run test:e2e:api` | `job_tracker_test`, always, whatever `.env` says | Applies pending migrations; creates and deletes applications, and empties the `applications` table before each Applications API test |
+| Calendar dates | `npm run test:e2e:timezones` | The `.env` database (`DB_NAME`, normally `job_tracker`) | Nothing: global temporary tables in `tempdb`, inside transactions that are always rolled back |
 
-1. **API** (`npm run test:e2e:api`): starts the real Nest application, runs
-   only `SELECT 1` and checks that `/health` returns 503 when the database is
-   unreachable.
+Your development data in `job_tracker` is therefore never modified by the
+tests.
+
+### Before the first E2E run
+
+Run these commands from the repository root, where `docker-compose.yml` is.
+
+1. Start the database and wait for `db-init` to show `Exited (0)`:
+
+   ```powershell
+   docker compose up -d mssql db-init
+   docker compose ps -a
+   ```
+
+2. Create the test database **once**. The `db-init` service creates the
+   database named in `DB_NAME`, so the command sets
+   `DB_NAME=job_tracker_test` for that one run only:
+
+   PowerShell (it restores your previous `DB_NAME`, or removes it if it was
+   not set, even when the command fails):
+
+   ```powershell
+   $previous = $env:DB_NAME; $env:DB_NAME = 'job_tracker_test'; try { docker compose run --rm -T db-init; if ($LASTEXITCODE -ne 0) { throw "db-init failed with exit code $LASTEXITCODE" } } finally { if ($null -eq $previous) { Remove-Item Env:DB_NAME -ErrorAction SilentlyContinue } else { $env:DB_NAME = $previous } }
+   ```
+
+   Bash (the variable exists only for that command):
+
+   ```bash
+   DB_NAME=job_tracker_test docker compose run --rm -T db-init
+   ```
+
+   Like any `db-init` run, it does nothing if the database already exists.
+   There is no need to migrate `job_tracker_test` by hand: the API suite does
+   it (see below).
+
+3. Make sure the `.env` database (`job_tracker`) exists, which the first
+   `docker compose up` already did. The calendar date suite connects to it.
+
+**Never leave `DB_NAME=job_tracker_test` set**, neither in your shell session
+nor in `.env`. If it stays set, `docker compose up`, the API on the host and
+`npm run db:migrate` all use the test database, and the next API E2E run
+deletes whatever you stored there. The tests cannot detect this mistake,
+because they are, correctly, connected to `job_tracker_test`.
+
+### What the E2E commands do
+
+`npm run test:e2e` runs two suites, one after the other; the calendar date
+suite only runs after the API suite passes.
+
+1. **API** (`npm run test:e2e:api`):
+   - **Always builds first** (`npm run build`), because the migrations run
+     from the compiled `dist/` folder.
+   - **Migrates `job_tracker_test`** before any test, with the compiled
+     migration CLI (`node dist/database/migrate.js up`, Jest's
+     `globalSetup`). Migrations already applied are skipped.
+   - **Points every test at `job_tracker_test`** by setting `DB_NAME` for the
+     test process, so the `.env` value does not matter.
+   - **Refuses to touch any other database.** Before its tests, the file
+     that writes data checks that the connection really is
+     `job_tracker_test`, and the
+     cleanup before each test runs `DELETE FROM dbo.applications` only after
+     checking the database name in the same statement.
+   - Runs the HTTP requests against the real Nest application: `/health`,
+     the whole Applications API (validation, errors, ordering, amounts,
+     dates, `PATCH` rules) and, with SQL Server unreachable on purpose, the
+     `503` responses.
+   - Runs with `NODE_ENV=test` (set by Jest) and one test file at a time
+     (`maxWorkers: 1`), because the files share the same tables.
 2. **Calendar dates** (`npm run test:e2e:timezones`): reads and writes SQL
    Server `DATE` values through Sequelize and checks that each one keeps its
    calendar day. A Node process cannot change its own time zone, so a launcher
@@ -295,12 +560,26 @@ and write nothing to that database, so your local data stays untouched.
    `America/Santiago` and `UTC` (the container's zone), with `TZ` set in its
    environment. Before each run it checks, with an independent `node -p`, that
    the zone was really applied, and it ends with a PASS/FAIL line per zone. It
-   adds about 5 seconds. The tests work on global temporary tables in
-   `tempdb`, created inside transactions that are always rolled back; see
+   adds about 5 seconds. It needs no migrations; see
    [Calendar dates](docs/sql-server-notes.md#calendar-dates-date).
 
-The calendar date suite only runs after the API suite passes. To filter the
-API tests, pass Jest arguments to `test:e2e:api`, for example
+Things to keep in mind:
+
+- **Run one E2E run at a time.** `maxWorkers: 1` keeps the files of one run
+  in sequence, but two runs started together (for example from the IDE and
+  from a terminal) would clean and write the same table at the same time and
+  fail unpredictably.
+- **Use `npm run test:e2e:api`, not `jest` directly.** Before migrating, the
+  setup checks that `dist/` has the same migration files as `src/`, which
+  catches a migration added or removed since the last build, but not one that
+  was edited. Only the script, which always builds, guarantees an up-to-date
+  `dist/`.
+- **`npm run build` deletes and recreates `dist/`** (`deleteOutDir` in
+  `nest-cli.json`). If the API is running from `dist/` at the same time
+  (`npm run start:dev` or `npm start`), the running API may be affected;
+  restart it if it stops responding.
+
+To filter the API tests, pass Jest arguments to `test:e2e:api`, for example
 `npm run test:e2e:api -- -t "503"`. The launcher does not accept arguments:
 `npm run test:e2e -- <args>` passes them to it and fails with a message
 instead of ignoring them.
@@ -328,6 +607,16 @@ instead of ignoring them.
 - **`/health` returns 503:** the API log line `Database check failed: ...`
   gives the reason (`docker compose logs api`, or the terminal when running on
   the host).
+- **`E2E setup: migrating job_tracker_test failed` from
+  `npm run test:e2e:api`:** the migration output printed above the message
+  gives the reason. Usually SQL Server is not running
+  (`docker compose up -d mssql`), or `job_tracker_test` was never created:
+  SQL Server then reports `Login failed for user 'sa'.` (see the
+  `Login failed` item above). Create it with the command in
+  [Before the first E2E run](#before-the-first-e2e-run).
+- **`E2E setup: dist is out of date` or `migrate.js not found`:** `jest` was
+  run directly after a migration was added or removed, or before any build.
+  Use `npm run test:e2e:api`, which builds first.
 - **`Time zone not applied` from `npm run test:e2e`:** the launcher asked for a
   time zone and the Node process resolved another one. Node silently falls
   back to UTC when the zone name is invalid or its time zone data is missing

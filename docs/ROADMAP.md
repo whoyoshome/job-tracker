@@ -35,12 +35,14 @@ A fix split out of PR 2 so it can be reviewed on its own.
 - A startup check that fails if the Sequelize internals the fix relies on
   change.
 - Calendar dates written as `'YYYY-MM-DD'` strings (documented here, enforced
-  in PR 2).
+  in PR 2b).
 - Unit tests, and an E2E suite run in a separate process for
   `America/Bogota`, `America/Santiago` and `UTC`.
 - Documentation in the [SQL Server notes](sql-server-notes.md#calendar-dates-date).
 
-## PR 2 — Applications API
+## PR 2b — Applications API
+
+The second half of PR 2, after the calendar date fix (PR 2a).
 
 - Sequelize model for `applications`.
 - REST CRUD: create, list, filter by status, get by ID, update, delete.
@@ -48,7 +50,11 @@ A fix split out of PR 2 so it can be reviewed on its own.
 - HTTP error handling.
 - Swagger documentation.
 - Unit tests and E2E tests against a real SQL Server, on a dedicated database
-  (`job_tracker_test`) migrated with the compiled migration CLI.
+  (`job_tracker_test`) migrated with the compiled migration CLI. The test
+  database is created once by hand (see the
+  [README](../README.md#before-the-first-e2e-run)).
+- Documentation of the API in the README and of the database behavior (amounts,
+  timestamps, 503 and 500) in the [SQL Server notes](sql-server-notes.md).
 
 ## PR 2.5 — Express fundamentals
 
@@ -83,3 +89,9 @@ Dashboard, statistics, change history, interview tracking and a Kanban board.
 Jenkins in Docker, declarative `Jenkinsfile`, stages, environment variables,
 credentials, tests and Docker image builds. Continuous deployment will be
 evaluated afterwards.
+
+The pipeline must automate the steps that are manual today before the E2E
+tests: creating the `job_tracker_test` database (the `db-init` run with
+`DB_NAME=job_tracker_test`) and the database the calendar date suite connects
+to (`DB_NAME`, `job_tracker` locally). It will also be the first run of the
+calendar date suite on Linux.

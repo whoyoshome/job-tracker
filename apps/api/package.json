@@ -19,7 +19,7 @@
     "test": "jest --config jest.config.json",
     "test:cov": "jest --config jest.config.json --coverage",
     "test:e2e": "npm run test:e2e:api && node test/run-timezone-tests.mts",
-    "test:e2e:api": "jest --config test/jest-e2e.json --runInBand",
+    "test:e2e:api": "npm run build && jest --config test/jest-e2e.json",
     "test:e2e:timezones": "node test/run-timezone-tests.mts",
     "db:migrate": "node --enable-source-maps dist/database/migrate.js up",
     "db:migrate:undo": "node --enable-source-maps dist/database/migrate.js down",

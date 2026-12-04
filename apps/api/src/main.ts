@@ -1,9 +1,10 @@
-import { Logger, ValidationPipe } from '@nestjs/common';
+import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
-import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import { SwaggerModule } from '@nestjs/swagger';
 import { AppModule } from './app.module';
+import { buildSwaggerDocument, configureApp } from './app.setup';
 import type { EnvironmentVariables } from './config/env.validation';
 
 async function bootstrap(): Promise<void> {
@@ -13,26 +14,8 @@ async function bootstrap(): Promise<void> {
   // resources such as the database pool are closed cleanly.
   app.enableShutdownHooks();
 
-  // whitelist strips undeclared fields; forbidNonWhitelisted turns them into
-  // a 400 instead of silently ignoring them.
-  app.useGlobalPipes(
-    new ValidationPipe({
-      whitelist: true,
-      forbidNonWhitelisted: true,
-      transform: true,
-    }),
-  );
-
-  const swaggerConfig = new DocumentBuilder()
-    .setTitle('Job Tracker API')
-    .setDescription('REST API to track job applications.')
-    .setVersion('0.1.0')
-    .build();
-  SwaggerModule.setup(
-    'docs',
-    app,
-    SwaggerModule.createDocument(app, swaggerConfig),
-  );
+  configureApp(app);
+  SwaggerModule.setup('docs', app, buildSwaggerDocument(app));
 
   const config = app.get(ConfigService<EnvironmentVariables, true>);
   const port = config.get('API_PORT', { infer: true });
