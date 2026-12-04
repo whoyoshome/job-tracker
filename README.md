@@ -461,8 +461,9 @@ For example, a `POST` with an unknown `source` and a lowercase currency:
   [Database errors](docs/sql-server-notes.md#database-errors-503-and-500).
 - **`500` responses carry no detail.** When the cause is a database error,
   the API log has a one-line summary of it (error name, driver code, SQL
-  Server error number and message), without the SQL text or the values
-  sent.
+  Server error number and message), without the SQL text or its parameters.
+  Some SQL Server error messages quote a value themselves; see
+  [Database errors](docs/sql-server-notes.md#database-errors-503-and-500).
 
 ## Tests and code quality
 

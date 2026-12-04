@@ -181,9 +181,12 @@ error. A 503 is a warning in the log; a 500 is logged as an error.
 **What is logged.** Only a one-line summary: the error name, the driver code,
 the SQL Server error number and the message, for example
 `SequelizeDatabaseError code=EREQUEST number=8134: Divide by zero error
-encountered.` The SQL text and the parameter values are never logged, because
-they may contain personal data (contact names, notes). The logged stack trace
-is the filter's, not the original error's; the summary identifies the failure.
+encountered.` The filter never logs the SQL text or its parameters, because
+they may contain personal data (contact names, notes). The message, however,
+is logged as SQL Server wrote it, and some SQL Server messages quote a value:
+for example, error 2628 (string truncation) includes the truncated value. See
+[Known limitations](#known-limitations). The logged stack trace is the
+filter's, not the original error's; the summary identifies the failure.
 
 **A 503 on a write does not mean the write was not applied.** A timeout or a
 broken connection can happen after SQL Server committed the change, and the
@@ -635,6 +638,20 @@ Accepted so far and left for later PRs (production items are in the
   keys.
 - **Transient errors other than the 503 list return `500`,** including
   deadlocks (error 1205), which could be retried.
+- **Two paths could still put a value in the logs.** Neither can happen
+  today:
+  - **Error 2628** (string truncation): its message includes the truncated
+    value, and the filter logs the message. The API's `MaxUtf16Length`
+    validation rejects values that are too long before they reach SQL
+    Server, so this needs a limit in the code that no longer matches its
+    column.
+  - **Sequelize's `ValidationError` family** (for example
+    `UniqueConstraintError`): these errors are not `DatabaseError`s, so the
+    filter does not catch them. Nest's default handling would log the whole
+    error object, whose properties can include the values that failed. They
+    require a Sequelize validator, `allowNull` or a unique key beyond the
+    primary key, and the model has none (a unique index may come with
+    PR 3).
 - **The list has no pagination;** it returns every row. PR 3 adds pagination.
 - **Creating `job_tracker_test` is a manual step** (see the
   [README](../README.md#before-the-first-e2e-run)). The Jenkins pipeline
