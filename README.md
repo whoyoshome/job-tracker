@@ -40,7 +40,10 @@ apps/api/                    NestJS API (own package.json and Dockerfile)
     migrate.ts                 command-line entry point (npm run db:migrate*)
     migrations/                one file per migration
   src/health/                GET /health
-  test/                      E2E tests
+  test/                      E2E tests:
+    health.e2e-spec.ts         GET /health against a real SQL Server
+    calendar-date.tz-spec.ts   SQL Server DATE values, run once per time zone
+    run-timezone-tests.mts     runs that suite in each time zone
 apps/web/                    SvelteKit app (not implemented yet)
 docker/mssql/                Database creation script
 docs/                        Roadmap and SQL Server notes
@@ -268,19 +271,39 @@ From `apps/api`:
 
 ```powershell
 npm test                 # unit tests, no database needed
-npm run test:e2e         # E2E tests, need SQL Server (see below)
+npm run test:e2e         # all E2E tests, need SQL Server (see below)
 npm run typecheck
 npm run lint
 npm run format:check
 ```
 
-The E2E suite starts the real Nest application. Before running it, start the
-database (`docker compose up -d mssql db-init`) and wait for `db-init` to show
-`Exited (0)`. It connects to the database configured in `.env` (`DB_NAME`),
-runs only `SELECT 1` and writes no data, so it does not need the migrations
-and leaves your local data untouched. It runs with `NODE_ENV=test` (set by
-Jest). It also checks that `/health` returns 503 when the database is
-unreachable.
+Before running the E2E tests, start the database
+(`docker compose up -d mssql db-init`) and wait for `db-init` to show
+`Exited (0)`. They connect to the database configured in `.env` (`DB_NAME`)
+and run with `NODE_ENV=test` (set by Jest). They do not need the migrations
+and write nothing to that database, so your local data stays untouched.
+
+`npm run test:e2e` runs two suites, one after the other:
+
+1. **API** (`npm run test:e2e:api`): starts the real Nest application, runs
+   only `SELECT 1` and checks that `/health` returns 503 when the database is
+   unreachable.
+2. **Calendar dates** (`npm run test:e2e:timezones`): reads and writes SQL
+   Server `DATE` values through Sequelize and checks that each one keeps its
+   calendar day. A Node process cannot change its own time zone, so a launcher
+   runs the suite in a separate process for each of `America/Bogota`,
+   `America/Santiago` and `UTC` (the container's zone), with `TZ` set in its
+   environment. Before each run it checks, with an independent `node -p`, that
+   the zone was really applied, and it ends with a PASS/FAIL line per zone. It
+   adds about 5 seconds. The tests work on global temporary tables in
+   `tempdb`, created inside transactions that are always rolled back; see
+   [Calendar dates](docs/sql-server-notes.md#calendar-dates-date).
+
+The calendar date suite only runs after the API suite passes. To filter the
+API tests, pass Jest arguments to `test:e2e:api`, for example
+`npm run test:e2e:api -- -t "503"`. The launcher does not accept arguments:
+`npm run test:e2e -- <args>` passes them to it and fails with a message
+instead of ignoring them.
 
 ## Troubleshooting
 
@@ -305,6 +328,10 @@ unreachable.
 - **`/health` returns 503:** the API log line `Database check failed: ...`
   gives the reason (`docker compose logs api`, or the terminal when running on
   the host).
+- **`Time zone not applied` from `npm run test:e2e`:** the launcher asked for a
+  time zone and the Node process resolved another one. Node silently falls
+  back to UTC when the zone name is invalid or its time zone data is missing
+  (for example a Node build without full ICU). Use an official Node.js build.
 - **Port already in use:** another process uses the port. Stop it, or change
   `MSSQL_PORT` or `API_PORT` in `.env`.
 

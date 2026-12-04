@@ -25,6 +25,21 @@ early.
   when SQL Server is unavailable.
 - Setup documentation and SQL Server notes.
 
+## PR 2a — Calendar dates
+
+A fix split out of PR 2 so it can be reviewed on its own.
+
+- SQL Server `DATE` values read as the same calendar day in any time zone of
+  the Node.js process: Sequelize 6 formatted them in local time, so west of
+  UTC they came back as the previous day.
+- A startup check that fails if the Sequelize internals the fix relies on
+  change.
+- Calendar dates written as `'YYYY-MM-DD'` strings (documented here, enforced
+  in PR 2).
+- Unit tests, and an E2E suite run in a separate process for
+  `America/Bogota`, `America/Santiago` and `UTC`.
+- Documentation in the [SQL Server notes](sql-server-notes.md#calendar-dates-date).
+
 ## PR 2 — Applications API
 
 - Sequelize model for `applications`.
@@ -32,7 +47,8 @@ early.
 - DTOs and validation.
 - HTTP error handling.
 - Swagger documentation.
-- Unit tests and E2E tests against a real SQL Server.
+- Unit tests and E2E tests against a real SQL Server, on a dedicated database
+  (`job_tracker_test`) migrated with the compiled migration CLI.
 
 ## PR 2.5 — Express fundamentals
 
