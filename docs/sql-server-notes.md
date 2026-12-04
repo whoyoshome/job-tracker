@@ -300,36 +300,6 @@ comparison with `NULL` yields. That is why
 | `applied_at`, `follow_up_at` | `DATE` | They are calendar days, not instants. A `DATE` stores no time and no time zone |
 | `created_at`, `updated_at` | `DATETIMEOFFSET(3)` | Instants. Millisecond precision matches JavaScript `Date` |
 
-**Known issue with `DATE` in Sequelize 6 (to fix with the models).** Sequelize
-6 converts `DATEONLY` values with `moment(value).format('YYYY-MM-DD')`, which
-uses the **local time zone of the Node.js process**, in both directions:
-
-- **Reading:** Tedious returns a `DATE` as a JavaScript `Date` at midnight
-  UTC, and the `DATEONLY` parser (`lib/dialects/mssql/data-types.js`) formats
-  it in local time.
-- **Writing:** `DATEONLY`'s `_sanitize` and `_stringify`
-  (`lib/data-types.js`) do the same with the value being saved. A JavaScript
-  `Date` at midnight UTC, such as `new Date('2026-12-03')` or a DTO field
-  converted with `@Type(() => Date)`, is stored as the previous day.
-
-In any time zone west of UTC this gives the previous day. Measured on reads
-against the local SQL Server container through the API's own Sequelize
-options:
-
-| Process time zone | Stored | Read |
-| --- | --- | --- |
-| `UTC` | `2026-12-03` | `2026-12-03` |
-| `America/Santiago` | `2026-12-03` | `2026-12-02` |
-| `America/Bogota` | `2026-12-03` | `2026-12-02` |
-
-The API container is not affected because the Node.js Alpine image runs in
-UTC, but the API run on a developer machine is. No code reads or writes `DATE`
-columns yet. The fix comes with the Sequelize models in PR 2 and must cover
-both directions: for example, keep these values as `'YYYY-MM-DD'` strings end
-to end (no `Date` objects in DTOs or models), or override both the parser and
-the stringifier. It comes with a test that writes and then reads a date under
-`TZ=America/Santiago`.
-
 Instants:
 
 - `DATETIMEOFFSET` is what Sequelize 6 uses for `DataTypes.DATE` on SQL Server.
@@ -353,6 +323,157 @@ Instants:
   snake_case columns (`underscored: true` or explicit field names). Updates
   made with raw queries or outside the application would need a trigger.
 
+#### Calendar dates (`DATE`)
+
+`applied_at` and `follow_up_at` are calendar days. Each must be read and
+written as the same day in any time zone of the Node.js process: UTC in the
+container, and the developer's zone (for example `America/Bogota` or
+`America/Santiago`) when the API runs on the host. Nobody has to set `TZ` for
+this to hold.
+
+**Cause: Sequelize 6 converts `DATEONLY` in local time.** It uses
+`moment(value).format('YYYY-MM-DD')`, which formats in the time zone of the
+process, in both directions:
+
+- **Reading:** with `useUTC: true`, Tedious returns a `DATE` as a JavaScript
+  `Date` at midnight UTC (`readDate` in `tedious/lib/value-parser.js`). The
+  mssql `DATEONLY` parser (`sequelize/lib/dialects/mssql/data-types.js`)
+  formats it in local time, so west of UTC every date is read as the previous
+  day. Sequelize picks the parser by the TDS type id of the column (40 for
+  `DATE`) from a store shared by the whole process
+  (`lib/dialects/parserStore.js`), so this applies to model queries and raw
+  queries alike.
+- **Writing:** `DATEONLY`'s `_sanitize` and `_stringify` (`lib/data-types.js`)
+  do the same with the value being saved. A `'YYYY-MM-DD'` string is read as
+  local midnight and formatted back in local time, so it always keeps its day.
+  A `Date` at midnight UTC, such as `new Date('2026-12-03')` or a DTO field
+  converted with `@Type(() => Date)`, is stored as the previous day west of
+  UTC.
+
+Measured before the fix against the local SQL Server container, through the
+API's own Sequelize options:
+
+| Process time zone | Stored | Read |
+| --- | --- | --- |
+| `UTC` | `2026-12-03` | `2026-12-03` |
+| `America/Santiago` | `2026-12-03` | `2026-12-02` |
+| `America/Bogota` | `2026-12-03` | `2026-12-02` |
+
+**Fix: read `DATE` values in UTC.** `src/database/calendar-date.ts` replaces
+the static `parse` method of `DataTypes.mssql.DATEONLY` with
+`parseCalendarDate`, which returns `value.toISOString().slice(0, 10)`: the day
+Tedious encoded, read in UTC, whatever the process time zone.
+
+- **On the class, not on an instance.** Every new mssql connection manager
+  re-registers the parsers in the shared store from these static methods
+  (`refreshTypeParser`, which only takes an own `parse` property). A parser
+  registered for one instance is therefore lost as soon as another instance
+  is created; the method on the class survives (measured).
+- **Installed explicitly.** `buildSequelizeOptions()` calls
+  `installCalendarDateParser()` first. The API, the migration CLI and the
+  E2E tests create their Sequelize instance as
+  `new Sequelize(buildSequelizeOptions(...))`, so the parser is in place
+  before the instance fills the store. A second call assigns the same
+  function again, so the installation is idempotent.
+- **Depends on `useUTC: true`.** With `useUTC: false` Tedious would return
+  local midnight, and reading it in UTC would give the previous day east of
+  UTC. `sequelize-options.ts` sets the option explicitly and its unit test
+  checks it.
+- **Checked at startup.** Before patching, `installCalendarDateParser()`
+  checks that `DataTypes.mssql.DATEONLY` still exists, has an own static
+  `parse` function and is registered for TDS type 40. If not, it throws an
+  error that names the verified version (Sequelize 6.37.8), so the API fails
+  at startup instead of returning shifted dates. The check cannot see a change
+  in how Sequelize wires or applies the parser: the unit tests and the time
+  zone suite catch that. **After every Sequelize upgrade, run
+  `npm run test:e2e:timezones`.**
+- **Process-wide, on purpose.** It covers every `DATE` column and every raw
+  query. `DATETIMEOFFSET` columns have a different type id and are not
+  affected.
+
+**Writes: calendar dates are strings.** There is no write-side patch. Calendar
+dates travel as `'YYYY-MM-DD'` strings end to end: never pass a `Date` to a
+`DATEONLY` attribute or to a `where` on a `DATE` column. With strings, writes
+keep their day in every zone measured, including Chile's daylight saving
+transitions. A `Date` still shifts; the time zone suite records that
+behavior. PR 2 enforces the contract: `string` model attributes, and DTOs
+without `@Type(() => Date)`, validated with `@Matches(/^\d{4}-\d{2}-\d{2}$/)`
+together with `@IsISO8601({ strict: true })` (on its own, the latter also
+accepts a date with a time).
+
+**Alternatives considered:**
+
+| Alternative | Why not |
+| --- | --- |
+| Register the parser on one instance (`refreshTypeParser`) | Lost when another instance is created (measured) |
+| Force `TZ=UTC` | Hides the bug instead of fixing it, every entry point must remember it, and future "today" calculations would run in UTC |
+| Tedious `useUTC: false` | Reverts a PR 1 decision, changes how `DATETIME2`, `DATETIME` and `TIME` are read, and does not fix writes of a `Date` |
+| A custom Sequelize data type | `normalizeDataType` replaces `DATEONLY` subclasses with the dialect class, and the parser stays tied to type id 40 |
+| `moment.tz.setDefault('UTC')` | New dependency (`moment-timezone`) and global state of another library |
+| `patch-package` | New dependency and postinstall step; edits `node_modules` |
+| Getters, `CONVERT` in queries or a `CHAR(10)` column | Per column, or a schema change; getters do not cover raw queries |
+| Sequelize 7 | `@sequelize/core` is still an alpha (`7.0.0-alpha.48`) |
+
+**How it is verified.**
+
+- **Unit tests** (`src/database/calendar-date.spec.ts`, no database): the
+  parser for `2026-12-03`, `0001-01-01` and `9999-12-31`; the installation and
+  its idempotency; that the parser store returns it for type 40, also after a
+  second instance created without `buildSequelizeOptions`; and the startup
+  error when the internals change.
+- **Time zone suite** (`test/calendar-date.tz-spec.ts`, run by
+  `npm run test:e2e` or `npm run test:e2e:timezones`). A process cannot change
+  its own time zone from a test, so a launcher (`test/run-timezone-tests.mts`)
+  runs the suite in a separate process for `America/Bogota`,
+  `America/Santiago` and `UTC`, with `TZ` set in its environment. An invalid
+  zone silently falls back to UTC, so the launcher first checks the zone with
+  an independent `node -p` and reports "time zone not applied" if it differs;
+  the suite checks it again from inside.
+- **What the suite checks in each zone:** the dates `0001-01-01`,
+  `1900-01-01`, `2026-01-01`, `2026-04-05`, `2026-09-06`, `2026-12-31`,
+  `2028-02-29` and `9999-12-31`, plus `NULL`, through `CAST`, `create`
+  (checked with `CONVERT` on the server), `findAll`, `findByPk`, a raw query,
+  `update`, `save` and `where`; that another Sequelize instance does not undo
+  the fix; and that a `Date` still shifts on write.
+- **Isolation.** Each test creates a global temporary table (`##`) in
+  `tempdb` inside a transaction that is always rolled back, so nothing is
+  written to `job_tracker` and nothing needs migrations. It is global because
+  Tedious runs every query through `sp_executesql`, which drops a local (`#`)
+  table when the call ends. Every query passes that transaction: without CLS,
+  a query without it takes another pooled connection, which blocks on the
+  uncommitted `CREATE TABLE` until the 8 s request timeout. When an error
+  aborts the batch (such as conversion error 241), SQL Server rolls the
+  transaction back by itself and Sequelize's own rollback then fails with
+  error 3903; the suite tolerates only that error. If the process dies, SQL
+  Server drops the table when the session closes.
+
+**Measurements** (Node.js 26.13.1, Sequelize 6.37.8, Tedious 20.4.3, SQL
+Server 2022 CU28):
+
+| Measurement | Result |
+| --- | --- |
+| Without the fix, in Bogotá and Santiago | Stored `2026-12-03`, read `2026-12-02` by models and raw queries; a `Date` at midnight UTC stored as `2026-12-02` |
+| Parser per instance vs. on the class | The first is lost when another instance is created; the second survives |
+| With the fix, in Bogotá, Santiago and UTC | All dates, `NULL`, `update`, `where` and `CAST` exact |
+| Suite run in Bogotá with the fix disabled | The four read tests fail; the write and `where` tests pass |
+| `TZ` on Windows (PowerShell and Git Bash) | Applied to child processes: Bogotá offset 300, Santiago 180 |
+| `TZ` on Alpine (`node:26.13.1-alpine`) | Applied: Bogotá 300, Santiago 180 and local midnight of 2026-09-06 at 01:00; `UTC` resolves as `UTC` |
+| Invalid zone | Falls back to offset 0 without a warning: resolved as `Etc/Unknown` on Windows, `undefined` on Alpine |
+
+The time zone suite itself has only run on Windows; it runs on Linux with the
+Jenkins pipeline (PR 7).
+
+**Daylight saving time in Chile.** In 2026, `America/Santiago` moves from
+−03 to −04 at 2026-04-05 03:00 UTC (23:00–24:00 on April 4 happens twice) and
+from −04 to −03 at 2026-09-06 04:00 UTC (local midnight of September 6 does
+not exist; clocks jump to 01:00). The parser reads in UTC, so the transitions
+do not affect it, and string writes on those days keep their day (measured).
+These rules come from the time zone data bundled with Node.js
+(`process.versions.tz`, `2026e` in Node.js 26.13.1). Chile has changed its
+rules several times: if a Node.js upgrade brings different data, the suite's
+daylight saving test fails with a message saying so. That is a change in the
+time zone data, not in the fix; update the test's expected values.
+
 ### Index
 
 `IX_applications_status_applied_at` matches the expected main query: filter by
@@ -367,8 +488,12 @@ PR 3 adds the indexes for real access paths and is expected to replace it.
 Accepted for PR 1 and left for later PRs (production items are in the
 [table above](#local-only-setup-and-what-production-needs)):
 
-- **`DATE` converted in the local time zone** (see
-  [Dates and times](#dates-and-times)): fix and test with the models in PR 2.
+- **A `Date` written to a `DATE` column still shifts** west of UTC (see
+  [Calendar dates](#calendar-dates-date)). Calendar dates must be passed as
+  `'YYYY-MM-DD'` strings; PR 2 enforces it with `string` attributes and DTOs.
+- **The `DATE` fix relies on Sequelize internals.** The startup check catches
+  a renamed or missing parser, not every internal change: after upgrading
+  Sequelize, run `npm run test:e2e:timezones`.
 - **Migrations inherit the API's `requestTimeout`.** A migration with a
   statement that runs longer will be cancelled; the CLI will need its own
   timeout when such a migration appears.

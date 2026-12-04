@@ -1,5 +1,6 @@
 import type { Options } from 'sequelize';
 import type { EnvironmentVariables } from '../config/env.validation';
+import { installCalendarDateParser } from './calendar-date';
 
 export type DatabaseSettings = Pick<
   EnvironmentVariables,
@@ -15,8 +16,16 @@ export type DatabaseSettings = Pick<
 /**
  * Sequelize options for SQL Server through the Tedious driver. Shared by the
  * Nest provider and the migration CLI so both connect the same way.
+ *
+ * It also installs the process-wide parser that reads SQL Server `DATE`
+ * columns as calendar days (see calendar-date.ts). The API, the migration CLI
+ * and the E2E tests create their instance as
+ * `new Sequelize(buildSequelizeOptions(...))`, so the parser is in place
+ * before that instance registers its type parsers.
  */
 export function buildSequelizeOptions(settings: DatabaseSettings): Options {
+  installCalendarDateParser();
+
   return {
     dialect: 'mssql',
     host: settings.DB_HOST,
@@ -44,7 +53,8 @@ export function buildSequelizeOptions(settings: DatabaseSettings): Options {
         // to false. Leaving it unset would silently accept any certificate.
         trustServerCertificate: settings.DB_TRUST_SERVER_CERTIFICATE,
         // Tedious's default, stated explicitly: DATETIME2/DATETIME values
-        // without an offset are interpreted as UTC.
+        // without an offset are interpreted as UTC, and DATE values are
+        // returned at midnight UTC, which the calendar date parser relies on.
         useUTC: true,
         // Tedious defaults both to 15 s, longer than the pool's 10 s acquire
         // timeout. Keeping them shorter means a connection attempt or a query
