@@ -3,11 +3,13 @@ import {
   ValidationPipe,
   type ValidationPipeOptions,
 } from '@nestjs/common';
+import { HttpAdapterHost } from '@nestjs/core';
 import {
   DocumentBuilder,
   type OpenAPIObject,
   SwaggerModule,
 } from '@nestjs/swagger';
+import { DatabaseExceptionFilter } from './common/database-exception.filter';
 
 /**
  * Global validation options. Exported so unit tests validate DTOs with
@@ -29,6 +31,9 @@ export const VALIDATION_PIPE_OPTIONS: ValidationPipeOptions = {
  */
 export function configureApp(app: INestApplication): void {
   app.useGlobalPipes(new ValidationPipe(VALIDATION_PIPE_OPTIONS));
+  app.useGlobalFilters(
+    new DatabaseExceptionFilter(app.get(HttpAdapterHost).httpAdapter),
+  );
 }
 
 /** Builds the OpenAPI document served at /docs. */
