@@ -85,9 +85,34 @@ shared between tests, and nothing listens on a fixed port.
 | `GET /applications/{id}` | `200` + application | `400`, `404` |
 | `DELETE /applications/{id}` | `204`, no body | `400`, `404` |
 
-Any other method or path answers `404` (for example `PATCH /applications/1`:
-`Cannot PATCH /applications/1`). Every response carries an `X-Request-Id`
-header with a new UUID, and none carries `X-Powered-By`.
+A method or path that no route handles answers `404` (for example
+`PATCH /applications/1`: `Cannot PATCH /applications/1`), with two exceptions
+that Express's router answers by itself, with no code in the lab:
+
+- **`HEAD`** on a path with a `GET` route runs the `GET` handler and sends its
+  status and headers without the body: `HEAD /applications` is a `200`, and
+  `HEAD /applications/1` is a `404` while application 1 does not exist.
+- **`OPTIONS`** on a path with routes answers `200` with an `Allow` header
+  that lists the methods registered for that path (`HEAD` included, because
+  of the `GET` route), and the same list as a plain-text body:
+
+  ```http
+  OPTIONS /applications
+  ```
+
+  ```http
+  HTTP/1.1 200 OK
+  Allow: GET, HEAD, POST
+  Content-Type: text/plain
+
+  GET, HEAD, POST
+  ```
+
+  `OPTIONS /applications/1` lists `DELETE, GET, HEAD`. `OPTIONS` on a path
+  with no routes, such as `/nope`, reaches `notFound` and is a `404`.
+
+Every response carries an `X-Request-Id` header with a new UUID, and none
+carries `X-Powered-By`.
 
 **Fields**
 
@@ -340,9 +365,27 @@ not `production`, includes the full stack trace with absolute file paths.
 | `404` | No such id | `"Application 1 not found"` |
 | `404` | No such route or method | `"Cannot PATCH /applications/1"` |
 | `413` | JSON body over 100 kB (body-parser) | `"request entity too large"` |
-| `415` | `POST` whose body is not declared as `application/json`, or has no body | `"Content-Type must be application/json"` |
+| `415` | `POST` that does not declare a JSON body: a `Content-Type` other than `application/json`, or no body declared at all (see below) | `"Content-Type must be application/json"` |
 | `415` | JSON with an unsupported charset (body-parser) | `"unsupported charset \"LATIN1\""` |
 | `500` | Any unexpected error | `"Internal server error"` (no `error` field) |
+
+**An empty `POST` is a `415` or a `400`, depending on its headers.**
+`requireJson` asks `req.is('application/json')`, and `req.is()` only sees a
+body when the request declares one, with `Content-Length` (even `0`) or
+`Transfer-Encoding`. Real requests to the lab:
+
+| Body declared | `Content-Type` | Answer | Sent, for example, by |
+| --- | --- | --- | --- |
+| None: no `Content-Length` and no `Transfer-Encoding` | None | `415` | `curl -X POST` |
+| None | `application/json` | `415`: without a declared body, the `Content-Type` is ignored | `curl -X POST -H "Content-Type: application/json"` |
+| `Content-Length: 0` | None | `415` | Supertest's `.post()` without `.send()` |
+| `Content-Length: 0` | `application/json` | `400`: `express.json()` sets `req.body` to `{}`, and validation reports the four required fields | `fetch()` with `method: 'POST'`, a JSON `content-type` and no body |
+
+In the second row the message names the `Content-Type` although the real
+problem is the missing body. Every row is covered in
+[`test/applications.test.ts`](test/applications.test.ts); the first two need
+raw HTTP requests, because Supertest adds `Content-Length: 0` to an empty
+`POST`.
 
 Validation reports every problem at once, one message per field:
 
@@ -373,6 +416,18 @@ Client errors (4xx) are not logged beyond their access log line.
 
 ## Express and NestJS
 
+**Where the NestJS claims come from.** Everything said here about the lab is
+checked by its tests and by real requests. The NestJS side was not exercised
+with requests for this lab, so the important claims about it carry a tag with
+their evidence:
+
+- **(API tests)**: checked by the unit or E2E tests of `apps/api`.
+- **(Nest source)**: deduced from reading the installed NestJS 11.2.12 code
+  (`@nestjs/core`, `@nestjs/common`, `@nestjs/platform-express`); not checked
+  with a request.
+- **(docs)**: stated in the official NestJS documentation.
+- **(API code)**: read in the code of `apps/api`.
+
 ### What each one is
 
 **Express** is a minimal HTTP framework on top of `node:http`: a router and a
@@ -390,16 +445,19 @@ by NestJS.
 | Responsibility | Express (this lab) | NestJS on Express (`apps/api`) |
 | --- | --- | --- |
 | HTTP server | `app.listen()` on `node:http` | The same, through `ExpressAdapter` |
-| Body parsing | `app.use(express.json())`, explicit | Registered by NestJS (`express.json()` and `express.urlencoded()`) |
-| Routing | `app.get(path, ...handlers)`, `Router` | Controller decorators; NestJS registers each method as an Express route |
+| Body parsing | `app.use(express.json())`, explicit | Registered by NestJS (`express.json()` and `express.urlencoded()`) (Nest source) |
+| Routing | `app.get(path, ...handlers)`, `Router` | Controller decorators; NestJS registers each method as an Express route (Nest source) |
 | Validation | Hand-written (`validation.ts`) | `ValidationPipe` with class-validator DTOs |
 | Response | `res.status().json()`, explicit | The handler returns a value; NestJS serializes it (`@HttpCode` sets the status) |
 | Errors | `throw`, `next(err)` or a rejected promise → an error handler with four parameters | `HttpException` and exception filters |
-| 404 for unknown routes | A final middleware written by hand (`notFound`) | Registered by NestJS |
+| 404 for unknown routes | A final middleware written by hand (`notFound`) | Registered by NestJS (Nest source) |
 | Dependencies | Passed by hand to `createApp` | DI container: providers and constructor injection |
 | Configuration | `loadConfig()`, by hand | `@nestjs/config` with validation |
 | Graceful shutdown | `server.close()` on signals, by hand | `app.enableShutdownHooks()` in `main.ts` |
 | Build | `tsc` | `nest build` (`tsc` underneath) |
+
+The other rows of the NestJS column describe the API's own code (API code)
+and features of NestJS that its documentation describes (docs).
 
 ### Middleware, `MiddlewareConsumer` and interceptors
 
@@ -411,20 +469,24 @@ by NestJS.
   it sees only the status code and headers, not the data.
 - **NestJS middleware**, registered with `MiddlewareConsumer`
   (`consumer.apply(...).forRoutes(...)`), has the same `(req, res, next)`
-  signature and is installed as Express middleware on the matching routes. It
-  runs before guards, interceptors and pipes, and it does not know which
+  signature and, by default, behaves like Express middleware (docs). It runs
+  before guards, interceptors and pipes (docs), and it does not know which
   handler will run or what it will return. It is the NestJS equivalent of
-  `requestId` and `requestLogger` here, with the same limits. (One
-  difference: an exception it throws is caught by NestJS and answered by the
-  exception filters.) `apps/api` registers none.
+  `requestId` and `requestLogger` here, with the same limits. One difference:
+  NestJS catches an exception it throws and passes it only to the **global**
+  exception filters, registered with `app.useGlobalFilters()` or the
+  `APP_FILTER` provider. A filter bound with `@UseFilters()` to a controller
+  or a method never sees it, even when the middleware runs for that
+  controller's routes (docs). `apps/api` registers no middleware of its own
+  (API code).
 - **NestJS interceptors** are a different mechanism and have no equivalent in
   Express. An interceptor wraps the handler call: code before
   `next.handle()` runs before the handler, and `next.handle()` returns an
   Observable of the handler's result, so the interceptor can time the call,
-  read or transform the returned value, or catch the handler's error. That is
-  where NestJS code observes a handler's result. Interceptors run only for
-  requests that reach a route handler: a 404 for an unknown route or a body
-  parser error never passes through them.
+  read or transform the returned value, or catch the handler's error (docs).
+  That is where NestJS code observes a handler's result. Interceptors run only
+  for requests that reach a route handler: a 404 for an unknown route or a
+  body parser error never passes through them (Nest source).
 
 ### Controllers, routes, handlers and services
 
@@ -452,19 +514,22 @@ middleware and call the next error handler. If the application registers
 none, Express's default handler answers in HTML.
 
 In NestJS, errors raised inside its pipeline (in a guard, an interceptor, a
-pipe, a handler or a NestJS middleware) are caught by NestJS and passed to the
-**exception filters**. They never reach an Express error handler. A filter
-can handle specific exception types, as the API's `DatabaseExceptionFilter`
-does for Sequelize errors; anything left goes to the built-in filter, which
-answers an `HttpException` with its body, an error that carries an HTTP
-status in the `http-errors` style (such as body-parser's 413) with
-`{ statusCode, message }`, and anything else with a generic `500`.
+pipe or a handler) are caught by NestJS and passed to the **exception
+filters** (docs). An error raised by a NestJS middleware is caught too, but
+only the global filters see it (docs). None of them reach an Express error
+handler. A filter can handle specific exception types, as the API's global
+`DatabaseExceptionFilter` does for Sequelize errors (API code); anything left
+goes to the built-in filter, which answers an `HttpException` with its body
+(docs), anything unrecognized with a generic `500` (docs; API tests), and an
+error that carries an HTTP status in the `http-errors` style (such as
+body-parser's 413) with `{ statusCode, message }` (Nest source; the docs only
+say that `http-errors` is partially supported).
 
 Errors raised by Express itself, before NestJS's pipeline (the body parser,
 or the router when it cannot decode a route parameter), are Express errors.
 NestJS registers an Express error handler for them: it turns a `SyntaxError`
 or `URIError` with status 400 into a `BadRequestException`, and sends every
-other error to the same exception filters.
+other error to the same exception filters (Nest source).
 
 ### Order of execution
 
@@ -481,34 +546,37 @@ other error to the same exception filters.
 | On error: the error handler | On error: the exception filters |
 
 In both, an error skips the remaining steps of the normal path. The order of
-the lab was recorded in [`test/lifecycle.test.ts`](test/lifecycle.test.ts);
-the NestJS column comes from NestJS's documented request lifecycle.
+the lab was recorded in [`test/lifecycle.test.ts`](test/lifecycle.test.ts).
+The NestJS column comes from NestJS's documented request lifecycle (docs),
+except the first row and the 404 row, which come from NestJS's code (Nest
+source).
 
 ### Deliberate differences from the NestJS API
 
 The lab keeps the API's status codes and error body where that is
 reasonable, but it is not a copy. These differences are intentional:
 
-| Case | NestJS API | Express lab |
-| --- | --- | --- |
-| Body not declared as JSON (`text/plain`, a form) | `400`: the body is not parsed and validation fails | **`415`**, from `requireJson` |
-| `POST` without a body | `400` (validation) | **`415`** |
-| Malformed JSON | `400`, `{ message, error, statusCode }` with the parser's message | Same status and shape |
-| Body over 100 kB | `413`, `{ statusCode, message }` (no `error` field) | `413`, `{ message, error: "Payload Too Large", statusCode }` |
-| Undecodable route parameter (`%E0`) | `400`, `"Failed to decode param '%E0'"` | `400`, `"Bad Request"`: the router's error does not mark its message as exposable |
-| Unknown route or method | `404`, `"Cannot GET /x"` | Same |
-| Missing id | `404`, `"Application 42 not found"` | Same |
-| Validation messages | class-validator's texts | The lab's own texts; same shape, one message per problem |
-| Validation rules | Length limits in UTF-16 code units, dates from 0100-01-01 to 9999-12-31 | Non-empty text without length limits; any real date from 0000-01-01 |
-| Unknown body property or query parameter | `400`, `"property x should not exist"` | Same |
-| Fields | All columns, including follow-up date, contact, salary and notes | `company`, `role`, `source`, `status`, `appliedAt` |
-| `PATCH /applications/{id}` | Updates the application | Not implemented: `404 "Cannot PATCH /applications/1"` |
-| Unexpected error | `500`, `{ statusCode, message: "Internal server error" }`, logged by NestJS's logger | Same body; logged to the injected `log` |
-| Database unavailable | `503` | Not applicable: no database |
-| Storage | SQL Server, through Sequelize | **In memory**, lost on restart |
-| `X-Request-Id` | Not sent | Sent on every response |
-| `X-Powered-By` | `Express` (NestJS keeps Express's default) | Disabled |
-| API documentation | Swagger at `/docs` | None |
+| Case | NestJS API | Evidence for the API | Express lab |
+| --- | --- | --- | --- |
+| `text/plain` body | `400`: the body is not parsed and validation fails | API tests | **`415`**, from `requireJson` |
+| Form body (`application/x-www-form-urlencoded`) | Parsed by the `express.urlencoded()` that NestJS registers, then validated like a JSON body | Nest source | **`415`**, from `requireJson` |
+| `POST` without a body | `400`: `ValidationPipe` validates a missing body as `{}`, whatever the headers | Nest source | **`415`**, or `400` with `Content-Length: 0` and a JSON `Content-Type` (see [Errors and the HTTP contract](#errors-and-the-http-contract)) |
+| Malformed JSON | `400`, `{ message, error, statusCode }` with a string message | API tests (the message being the parser's: Nest source) | Same status and shape |
+| Body over 100 kB | `413`, `{ statusCode, message }` (no `error` field) | Nest source | `413`, `{ message, error: "Payload Too Large", statusCode }` |
+| Undecodable route parameter (`%E0`) | `400`, `"Failed to decode param '%E0'"` | Nest source | `400`, `"Bad Request"`: the router's error does not mark its message as exposable |
+| Unknown route or method | `404`, `"Cannot GET /x"` | Nest source | Same |
+| Missing id | `404`, `"Application 42 not found"` | API tests | Same |
+| Validation messages | class-validator's texts | API tests | The lab's own texts; same shape, one message per problem |
+| Validation rules | Length limits in UTF-16 code units, dates from 0100-01-01 to 9999-12-31 | API tests | Non-empty text without length limits; any real date from 0000-01-01 |
+| Unknown body property or query parameter | `400`, `"property x should not exist"` | API tests | Same |
+| Fields | All columns, including follow-up date, contact, salary and notes | API code | `company`, `role`, `source`, `status`, `appliedAt` |
+| `PATCH /applications/{id}` | Updates the application | API tests | Not implemented: `404 "Cannot PATCH /applications/1"` |
+| Unexpected error | `500`, `{ statusCode, message: "Internal server error" }`, logged by NestJS's logger | API tests | Same body; logged to the injected `log` |
+| Database unavailable | `503` | API tests | Not applicable: no database |
+| Storage | SQL Server, through Sequelize | API code | **In memory**, lost on restart |
+| `X-Request-Id` | Not sent | API code | Sent on every response |
+| `X-Powered-By` | `Express` (NestJS keeps Express's default) | Nest source | Disabled |
+| API documentation | Swagger at `/docs` | API code | None |
 
 ### Express 5 behavior the lab relies on
 
@@ -520,3 +588,6 @@ reasonable, but it is not a copy. These differences are intentional:
   parameter becomes an array, and nested objects are not parsed.
 - Route paths use `path-to-regexp` 8.
 - `res.status()` throws on an invalid status code.
+
+All of them are in the Express 5 migration guide except the `path-to-regexp`
+version, which comes from the installed `router` package that Express 5 uses.

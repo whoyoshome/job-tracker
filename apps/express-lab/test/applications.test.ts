@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { connect, type AddressInfo } from 'node:net';
 import { describe, it } from 'node:test';
+import type { Express } from 'express';
 import request from 'supertest';
 import { InMemoryApplicationStore } from '../src/applications/in-memory-store';
 import {
@@ -48,6 +52,47 @@ const UNSUPPORTED_MEDIA_TYPE = {
   error: 'Unsupported Media Type',
   statusCode: 415,
 };
+
+/**
+ * Sends `POST /applications` as raw HTTP/1.1 text, so the test decides
+ * exactly which headers describe the body. Supertest cannot send a POST
+ * without a Content-Length: it adds `Content-Length: 0` when there is no body.
+ */
+async function rawPost(
+  app: Express,
+  headers: string[],
+  body = '',
+): Promise<{ status: number; body: unknown }> {
+  const server = createServer(app).listen(0, '127.0.0.1');
+  try {
+    await once(server, 'listening');
+    const { port } = server.address() as AddressInfo;
+    const socket = connect(port, '127.0.0.1');
+    await once(socket, 'connect');
+    const chunks: Buffer[] = [];
+    socket.on('data', (chunk: Buffer) => {
+      chunks.push(chunk);
+    });
+    socket.write(
+      [
+        'POST /applications HTTP/1.1',
+        'Host: localhost',
+        'Connection: close',
+        ...headers,
+        '',
+        body,
+      ].join('\r\n'),
+    );
+    await once(socket, 'end');
+    const text = Buffer.concat(chunks).toString('utf8');
+    return {
+      status: Number(text.slice('HTTP/1.1 '.length, 'HTTP/1.1 '.length + 3)),
+      body: JSON.parse(text.slice(text.indexOf('\r\n\r\n') + 4)) as unknown,
+    };
+  } finally {
+    server.close();
+  }
+}
 
 describe('POST /applications', () => {
   it('creates an application with status applied by default', async () => {
@@ -154,13 +199,84 @@ describe('POST /applications', () => {
     assert.deepEqual(response.body, UNSUPPORTED_MEDIA_TYPE);
   });
 
-  it('answers 415 for a POST without a body', async () => {
+  it('answers 415 for an empty body without a Content-Type', async () => {
     const { app } = createTestApp();
 
+    // Supertest sends `Content-Length: 0` and no Content-Type.
     const response = await request(app).post('/applications');
 
     assert.equal(response.status, 415);
     assert.deepEqual(response.body, UNSUPPORTED_MEDIA_TYPE);
+  });
+
+  // A request declares a body with Content-Length (even 0) or
+  // Transfer-Encoding. req.is() and express.json() ignore Content-Type when
+  // no body is declared.
+  for (const headers of [[], ['Content-Type: application/json']]) {
+    it(`answers 415 when no body is declared (headers: ${headers.join(', ') || 'none'})`, async () => {
+      const { app } = createTestApp();
+
+      const response = await rawPost(app, headers);
+
+      assert.equal(response.status, 415);
+      assert.deepEqual(response.body, UNSUPPORTED_MEDIA_TYPE);
+    });
+  }
+
+  it('validates an empty JSON body (Content-Length: 0) as {}', async () => {
+    const { app, store } = createTestApp();
+
+    const response = await rawPost(app, [
+      'Content-Length: 0',
+      'Content-Type: application/json',
+    ]);
+
+    assert.equal(response.status, 400);
+    assert.deepEqual(
+      response.body,
+      badRequest([
+        'company must be a non-empty string',
+        'role must be a non-empty string',
+        'source must be one of: linkedin, getonboard, other',
+        'appliedAt must be a real calendar date in YYYY-MM-DD format',
+      ]),
+    );
+    assert.deepEqual(await store.list(), []);
+  });
+});
+
+describe('automatic HEAD and OPTIONS (Express router)', () => {
+  for (const [path, allowed] of [
+    ['/applications', 'GET, HEAD, POST'],
+    ['/applications/1', 'DELETE, GET, HEAD'],
+  ] as const) {
+    it(`answers OPTIONS ${path} with the methods its routes define`, async () => {
+      const { app } = createTestApp();
+
+      const response = await request(app).options(path);
+
+      assert.equal(response.status, 200);
+      assert.equal(response.headers['allow'], allowed);
+      assert.equal(response.text, allowed);
+    });
+  }
+
+  it('answers OPTIONS for a path without routes with the 404', async () => {
+    const { app } = createTestApp();
+
+    const response = await request(app).options('/nope');
+
+    assert.equal(response.status, 404);
+  });
+
+  it('answers HEAD with the GET route, without a body', async () => {
+    const { app } = createTestApp();
+
+    const response = await request(app).head('/applications');
+
+    assert.equal(response.status, 200);
+    assert.match(response.headers['content-type'], /^application\/json/);
+    assert.equal(response.text, undefined);
   });
 });
 
