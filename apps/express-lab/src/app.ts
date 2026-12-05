@@ -1,9 +1,12 @@
 import express, { type Express } from 'express';
+import type { InMemoryApplicationStore } from './applications/in-memory-store';
+import { applicationsRouter } from './applications/router';
 import { requestId } from './middleware/request-id';
 import { requestLogger, type LogLine } from './middleware/request-logger';
 
 export interface AppDeps {
   log: LogLine;
+  store: InMemoryApplicationStore;
 }
 
 /**
@@ -13,7 +16,7 @@ export interface AppDeps {
  * Middleware runs in the order it is registered here, and dependencies are
  * passed in by hand: there is no DI container.
  */
-export function createApp({ log }: AppDeps): Express {
+export function createApp({ log, store }: AppDeps): Express {
   const app = express();
 
   // Express sends `X-Powered-By: Express` by default; NestJS keeps it.
@@ -24,6 +27,13 @@ export function createApp({ log }: AppDeps): Express {
   // would also work in the opposite order.
   app.use(requestId);
   app.use(requestLogger(log));
+
+  // Parses JSON bodies for every route, as NestJS does. Other content types
+  // are skipped and leave req.body undefined. 100kb is the default limit,
+  // written out so it is visible.
+  app.use(express.json({ limit: '100kb' }));
+
+  app.use('/applications', applicationsRouter(store));
 
   return app;
 }

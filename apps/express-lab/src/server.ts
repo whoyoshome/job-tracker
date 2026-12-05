@@ -1,8 +1,10 @@
 import { createApp } from './app';
+import { InMemoryApplicationStore } from './applications/in-memory-store';
 import { loadConfig } from './config';
 
 const config = loadConfig();
 const app = createApp({
+  store: new InMemoryApplicationStore(),
   log: (line) => {
     process.stdout.write(`${line}\n`);
   },

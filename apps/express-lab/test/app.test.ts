@@ -2,10 +2,9 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import express from 'express';
 import request from 'supertest';
-import { createApp } from '../src/app';
 import { requestId } from '../src/middleware/request-id';
 import { requestLogger } from '../src/middleware/request-logger';
-import { recordingLog } from './support';
+import { createTestApp } from './support';
 
 const UUID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -13,13 +12,13 @@ const UUID =
 describe('createApp', () => {
   it('answers HTTP requests without listening on a fixed port', async () => {
     // No routes yet: Express's default handler (finalhandler) answers 404.
-    const response = await request(createApp(recordingLog())).get('/');
+    const response = await request(createTestApp().app).get('/');
 
     assert.equal(response.status, 404);
   });
 
   it('does not send X-Powered-By', async () => {
-    const response = await request(createApp(recordingLog())).get('/');
+    const response = await request(createTestApp().app).get('/');
 
     assert.equal(response.headers['x-powered-by'], undefined);
   });
@@ -27,13 +26,13 @@ describe('createApp', () => {
 
 describe('requestId middleware', () => {
   it('sends a UUID in X-Request-Id', async () => {
-    const response = await request(createApp(recordingLog())).get('/');
+    const response = await request(createTestApp().app).get('/');
 
     assert.match(response.headers['x-request-id'], UUID);
   });
 
   it('gives each request a different id', async () => {
-    const app = createApp(recordingLog());
+    const app = createTestApp().app;
 
     const first = await request(app).get('/');
     const second = await request(app).get('/');
@@ -45,7 +44,7 @@ describe('requestId middleware', () => {
   });
 
   it('ignores a client-supplied X-Request-Id', async () => {
-    const response = await request(createApp(recordingLog()))
+    const response = await request(createTestApp().app)
       .get('/')
       .set('X-Request-Id', 'client-id');
 
@@ -55,9 +54,9 @@ describe('requestId middleware', () => {
 
 describe('requestLogger middleware', () => {
   it('logs one line with method, URL, final status, duration and id', async () => {
-    const { lines, log } = recordingLog();
+    const { app, lines } = createTestApp();
 
-    const response = await request(createApp({ log })).get('/nope?page=2');
+    const response = await request(app).get('/nope?page=2');
 
     assert.equal(lines.length, 1);
     assert.match(
@@ -68,8 +67,7 @@ describe('requestLogger middleware', () => {
   });
 
   it('logs every request', async () => {
-    const { lines, log } = recordingLog();
-    const app = createApp({ log });
+    const { app, lines } = createTestApp();
 
     await request(app).get('/a');
     await request(app).post('/b');
