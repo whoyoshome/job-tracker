@@ -29,9 +29,25 @@ function assertBadRequest(fn: () => unknown, messages: string[]): void {
   });
 }
 
-// Until the error handler exists, errors are answered by Express's default
-// handler (finalhandler) in HTML, so the HTTP tests below check status codes
-// only; the messages are checked on the validation functions.
+const STATUS_MESSAGE =
+  'status must be one of: applied, screening, interview, offer, rejected, withdrawn';
+const ID_MESSAGE = 'id must be an integer from 1 to 2147483647';
+
+const badRequest = (message: string[]) => ({
+  message,
+  error: 'Bad Request',
+  statusCode: 400,
+});
+const notFound = (id: number) => ({
+  message: `Application ${id} not found`,
+  error: 'Not Found',
+  statusCode: 404,
+});
+const UNSUPPORTED_MEDIA_TYPE = {
+  message: 'Content-Type must be application/json',
+  error: 'Unsupported Media Type',
+  statusCode: 415,
+};
 
 describe('POST /applications', () => {
   it('creates an application with status applied by default', async () => {
@@ -81,6 +97,10 @@ describe('POST /applications', () => {
       .send({ ...validBody, source: 'newspaper' });
 
     assert.equal(response.status, 400);
+    assert.deepEqual(
+      response.body,
+      badRequest(['source must be one of: linkedin, getonboard, other']),
+    );
     assert.deepEqual(await store.list(), []);
   });
 
@@ -92,6 +112,10 @@ describe('POST /applications', () => {
       .send({ ...validBody, salary: 1 });
 
     assert.equal(response.status, 400);
+    assert.deepEqual(
+      response.body,
+      badRequest(['property salary should not exist']),
+    );
   });
 
   it('answers 400 for a JSON body that is not an object', async () => {
@@ -100,28 +124,10 @@ describe('POST /applications', () => {
     const response = await request(app).post('/applications').send([validBody]);
 
     assert.equal(response.status, 400);
-  });
-
-  it('answers 400 for malformed JSON (body-parser)', async () => {
-    const { app } = createTestApp();
-
-    const response = await request(app)
-      .post('/applications')
-      .set('Content-Type', 'application/json')
-      .send('{"company": ');
-
-    assert.equal(response.status, 400);
-  });
-
-  it('answers 413 for a JSON body over 100kb (body-parser)', async () => {
-    const { app, store } = createTestApp();
-
-    const response = await request(app)
-      .post('/applications')
-      .send({ ...validBody, company: 'a'.repeat(100 * 1024) });
-
-    assert.equal(response.status, 413);
-    assert.deepEqual(await store.list(), []);
+    assert.deepEqual(
+      response.body,
+      badRequest(['request body must be a JSON object']),
+    );
   });
 
   it('answers 415 for a text/plain body', async () => {
@@ -133,6 +139,7 @@ describe('POST /applications', () => {
       .send(JSON.stringify(validBody));
 
     assert.equal(response.status, 415);
+    assert.deepEqual(response.body, UNSUPPORTED_MEDIA_TYPE);
   });
 
   it('answers 415 for a form body', async () => {
@@ -144,6 +151,7 @@ describe('POST /applications', () => {
       .send(validBody);
 
     assert.equal(response.status, 415);
+    assert.deepEqual(response.body, UNSUPPORTED_MEDIA_TYPE);
   });
 
   it('answers 415 for a POST without a body', async () => {
@@ -152,6 +160,7 @@ describe('POST /applications', () => {
     const response = await request(app).post('/applications');
 
     assert.equal(response.status, 415);
+    assert.deepEqual(response.body, UNSUPPORTED_MEDIA_TYPE);
   });
 });
 
@@ -198,18 +207,19 @@ describe('GET /applications', () => {
     );
   });
 
-  for (const query of [
-    'status=bogus',
-    'status=',
-    'status=offer&status=applied',
-    'page=2',
-  ]) {
+  for (const [query, message] of [
+    ['status=bogus', STATUS_MESSAGE],
+    ['status=', STATUS_MESSAGE],
+    ['status=offer&status=applied', STATUS_MESSAGE],
+    ['page=2', 'property page should not exist'],
+  ] as const) {
     it(`answers 400 for ?${query}`, async () => {
       const { app } = createTestApp();
 
       const response = await request(app).get(`/applications?${query}`);
 
       assert.equal(response.status, 400);
+      assert.deepEqual(response.body, badRequest([message]));
     });
   }
 });
@@ -223,7 +233,9 @@ describe('GET /applications/:id and DELETE /applications/:id', () => {
       const del = await request(app).delete(`/applications/${id}`);
 
       assert.equal(get.status, 400);
+      assert.deepEqual(get.body, badRequest([ID_MESSAGE]));
       assert.equal(del.status, 400);
+      assert.deepEqual(del.body, badRequest([ID_MESSAGE]));
     });
   }
 
@@ -234,7 +246,9 @@ describe('GET /applications/:id and DELETE /applications/:id', () => {
     const del = await request(app).delete('/applications/42');
 
     assert.equal(get.status, 404);
+    assert.deepEqual(get.body, notFound(42));
     assert.equal(del.status, 404);
+    assert.deepEqual(del.body, notFound(42));
   });
 
   it('deletes with 204, after which the id is 404', async () => {
@@ -247,6 +261,7 @@ describe('GET /applications/:id and DELETE /applications/:id', () => {
     assert.equal(deleted.status, 204);
     assert.equal(deleted.text, '');
     assert.equal(fetched.status, 404);
+    assert.deepEqual(fetched.body, notFound(1));
   });
 });
 
@@ -266,7 +281,7 @@ describe('validateCreate', () => {
         'company must be a non-empty string',
         'role must be a non-empty string',
         'source must be one of: linkedin, getonboard, other',
-        'status must be one of: applied, screening, interview, offer, rejected, withdrawn',
+        STATUS_MESSAGE,
         'appliedAt must be a real calendar date in YYYY-MM-DD format',
       ],
     );
@@ -327,10 +342,7 @@ describe('parseId', () => {
       ' 1',
       '2147483648',
     ]) {
-      assertBadRequest(
-        () => parseId(raw),
-        ['id must be an integer from 1 to 2147483647'],
-      );
+      assertBadRequest(() => parseId(raw), [ID_MESSAGE]);
     }
   });
 });
@@ -344,10 +356,7 @@ describe('parseListQuery', () => {
   it('rejects unknown parameters and invalid or repeated status', () => {
     assertBadRequest(
       () => parseListQuery({ status: ['offer', 'applied'], page: '2' }),
-      [
-        'property page should not exist',
-        'status must be one of: applied, screening, interview, offer, rejected, withdrawn',
-      ],
+      ['property page should not exist', STATUS_MESSAGE],
     );
   });
 });

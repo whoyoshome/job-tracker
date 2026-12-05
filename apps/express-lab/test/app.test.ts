@@ -11,7 +11,7 @@ const UUID =
 
 describe('createApp', () => {
   it('answers HTTP requests without listening on a fixed port', async () => {
-    // No routes yet: Express's default handler (finalhandler) answers 404.
+    // There is no route for /: notFound and the error handler answer.
     const response = await request(createTestApp().app).get('/');
 
     assert.equal(response.status, 404);

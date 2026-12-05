@@ -1,6 +1,8 @@
 import express, { type Express } from 'express';
 import type { InMemoryApplicationStore } from './applications/in-memory-store';
 import { applicationsRouter } from './applications/router';
+import { errorHandler } from './middleware/error-handler';
+import { notFound } from './middleware/not-found';
 import { requestId } from './middleware/request-id';
 import { requestLogger, type LogLine } from './middleware/request-logger';
 
@@ -34,6 +36,12 @@ export function createApp({ log, store }: AppDeps): Express {
   app.use(express.json({ limit: '100kb' }));
 
   app.use('/applications', applicationsRouter(store));
+
+  // After every route: only requests that nothing answered reach it.
+  app.use(notFound);
+  // Always last. Errors from any earlier middleware or route land here,
+  // including body-parser's and notFound's.
+  app.use(errorHandler(log));
 
   return app;
 }
