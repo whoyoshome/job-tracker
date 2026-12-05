@@ -58,10 +58,20 @@ The second half of PR 2, after the calendar date fix (PR 2a).
 
 ## PR 2.5 — Express fundamentals
 
-A small, independent exercise (for example a separate mini Express service or a
-single endpoint) covering middleware, routing, request/response, error handling
-and the request lifecycle, explaining which parts belong to Express and which
-to NestJS.
+A small exercise with Express 5 used directly, without NestJS:
+[`apps/express-lab`](../apps/express-lab/README.md).
+
+- An independent package: its own dependencies, no code shared with
+  `apps/api`, no database and no Docker service.
+- A reduced, in-memory version of `/applications` (create, list, get,
+  delete), as a didactic simplification, with the API's error body.
+- Middleware (request id, access log, JSON body parsing, `requireJson`),
+  routing, a 404 handler and a centralized error handler that never exposes
+  internal details.
+- Tests with `node:test` and Supertest on the compiled code, including the
+  order in which Express runs each piece of a request.
+- A comparison with NestJS (middleware, interceptors, controllers, exception
+  filters, order of execution) and the deliberate differences from the API.
 
 ## PR 3 — Backend quality
 

@@ -21,6 +21,10 @@ The backend for applications is in place:
   create, list, read, update and delete applications (see
   [Applications API](#applications-api)), with unit tests and E2E tests
   against a dedicated test database.
+- **PR 2.5 (Express fundamentals):** [`apps/express-lab`](apps/express-lab),
+  a small, independent Express 5 service with an in-memory version of part
+  of the Applications API, used to learn Express directly and compare it with
+  NestJS. It is a learning exercise, not part of the application.
 
 There is no frontend yet, and the API has no authentication or pagination.
 See the [roadmap](docs/ROADMAP.md) for the next steps.
@@ -36,7 +40,8 @@ See the [roadmap](docs/ROADMAP.md) for the next steps.
 | Tests | Jest and Supertest |
 | Lint / format | Oxlint and Prettier |
 | Infrastructure | Docker and Docker Compose |
-| Planned | SvelteKit, TypeScript and Tailwind CSS (web); a standalone Express exercise; Jenkins (CI) |
+| Express lab | Express 5 directly; `node:test` and Supertest |
+| Planned | SvelteKit, TypeScript and Tailwind CSS (web); Jenkins (CI) |
 
 ## Repository layout
 
@@ -63,6 +68,8 @@ apps/api/                    NestJS API (own package.json and Dockerfile)
     e2e-database.ts            guards that tests only clean job_tracker_test
     calendar-date.tz-spec.ts   SQL Server DATE values, run once per time zone
     run-timezone-tests.mts     runs that suite in each time zone
+apps/express-lab/            Express 5 learning lab, independent of the API
+                             (own package.json; see its README)
 apps/web/                    SvelteKit app (not implemented yet)
 docker/mssql/                Database creation script
 docs/                        Roadmap and SQL Server notes
@@ -487,6 +494,9 @@ the real SQL Server and use two databases:
 
 Your development data in `job_tracker` is therefore never modified by the
 tests.
+
+The Express lab has its own commands and tests, which need no database; see
+[its README](apps/express-lab/README.md#commands).
 
 ### Before the first E2E run
 
