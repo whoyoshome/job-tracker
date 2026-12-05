@@ -2,7 +2,11 @@ import { createApp } from './app';
 import { loadConfig } from './config';
 
 const config = loadConfig();
-const app = createApp();
+const app = createApp({
+  log: (line) => {
+    process.stdout.write(`${line}\n`);
+  },
+});
 
 const server = app.listen(config.port, (error?: Error) => {
   if (error) {
